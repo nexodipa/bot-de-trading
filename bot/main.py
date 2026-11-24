@@ -1076,6 +1076,16 @@ class LiveTrader:
                 "estimated_notional": base_notional,
             }
 
+        # Verificar pausa remota de administrador vía Telegram (/pausar)
+        if self.state_store is not None:
+            try:
+                admin_pause = self.state_store.load_state("admin:trading_paused")
+                if isinstance(admin_pause, dict) and admin_pause.get("paused"):
+                    self.last_processed_close_time = now
+                    return {"time": now.isoformat(), "event": "risk_pause", "reason": "admin_telegram_pause"}
+            except Exception:
+                pass
+
         allowed, reason = self.risk.can_trade(
             now,
             self._equity(close),
@@ -1085,6 +1095,17 @@ class LiveTrader:
         if not allowed:
             self.last_processed_close_time = now
             return {"time": now.isoformat(), "event": "risk_pause", "reason": reason}
+
+        # Límite de exposición simultánea en activos correlacionados
+        try:
+            active_rows = self.db_session.query(PositionRecord.symbol).filter_by(is_active=True).all()
+            active_syms = [r[0] for r in active_rows if r and r[0]]
+            corr_ok, corr_reason = self.risk.check_correlated_exposure(self.cfg.symbol, active_syms, max_correlated=2)
+            if not corr_ok:
+                self.last_processed_close_time = now
+                return {"time": now.isoformat(), "event": "risk_pause", "reason": corr_reason}
+        except Exception:
+            pass
 
         if signal.action != "buy":
             self.last_processed_close_time = now
@@ -1666,6 +1687,14 @@ def _autotune_candidate_is_acceptable(candidate: dict[str, Any]) -> bool:
     )
 
 
+def _autotune_oos_is_acceptable(oos_metrics: dict[str, Any]) -> bool:
+    return (
+        float(oos_metrics.get("roi_pct", 0.0)) > 0.0
+        and float(oos_metrics.get("profit_factor", 0.0)) >= 1.05
+        and int(oos_metrics.get("num_trades", 0)) >= 2
+    )
+
+
 def perform_auto_tuning(
     cfg: BotConfig,
     telemetry,
@@ -1731,12 +1760,21 @@ def perform_auto_tuning(
                 "williams_alligator",
                 "mean_reversion"
             ])
+            # Validación Walk-Forward: 70% entrenamiento in-sample, 30% validación out-of-sample
+            if len(df) >= 160:
+                split_idx = int(len(df) * 0.70)
+                train_df = df.iloc[:split_idx].copy()
+                oos_df = df.iloc[split_idx:].copy()
+            else:
+                train_df = df
+                oos_df = None
+
             candidates = optimize_config(
                 local_cfg,
-                df,
+                train_df,
                 top_n=1,
                 grid=grid,
-                min_trades=5,
+                min_trades=4 if oos_df is not None else 5,
             )
             if candidates:
                 best = candidates[0]
@@ -1751,6 +1789,23 @@ def perform_auto_tuning(
                     )
                     continue
                 optimal_params = best["params"]
+                if oos_df is not None and len(oos_df) >= 40:
+                    oos_cfg = replace(local_cfg, **optimal_params)
+                    oos_res = Backtester(
+                        oos_cfg,
+                        HybridStrategy(oos_cfg),
+                        RiskManager(oos_cfg),
+                    ).run(oos_df)
+                    oos_metrics = oos_res.get("metrics", {})
+                    if not _autotune_oos_is_acceptable(oos_metrics):
+                        logging.warning(
+                            "[%s] Auto-tune rechazado por filtro Walk-Forward OOS: roi=%s profit_factor=%s trades=%s",
+                            symbol,
+                            oos_metrics.get("roi_pct"),
+                            oos_metrics.get("profit_factor"),
+                            oos_metrics.get("num_trades"),
+                        )
+                        continue
                 # Guardar el set de parámetros óptimos en la DB
                 opt_key = f"optimal_config:{symbol}"
                 opt_record = session.query(DBBotState).filter(DBBotState.key == opt_key).first()
@@ -2257,6 +2312,17 @@ def run_live_loop(
 
             if loop_earn is not None:
                 _run_earn_sweep(cfg, telemetry, earn=loop_earn)
+
+            # Retención diaria de eventos 'hold' antiguos (>14 días) en SQLite
+            try:
+                last_prune = telemetry.store.load_state("telemetry:last_prune_ts")
+                last_prune_ts = float(last_prune.get("ts", 0.0)) if isinstance(last_prune, dict) else 0.0
+                if time.time() - last_prune_ts >= 86400.0:
+                    from bot.telemetry import prune_old_hold_events
+                    prune_old_hold_events(cfg.event_db_path, retention_days=14)
+                    telemetry.store.save_state("telemetry:last_prune_ts", {"ts": time.time()})
+            except Exception:
+                pass
 
             if getattr(cfg, "dca_enabled", False) and traders:
                 try:

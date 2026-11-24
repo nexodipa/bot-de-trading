@@ -636,3 +636,16 @@ class RiskManager:
             return
         self.state.consecutive_losses = 0
 
+    def check_correlated_exposure(
+        self,
+        symbol: str,
+        active_symbols: list[str],
+        max_correlated: int = 2,
+    ) -> tuple[bool, str]:
+        """Limita posiciones simultáneas en activos cripto altamente correlacionados."""
+        sym = symbol.upper()
+        others = [s.upper() for s in active_symbols if s and s.upper() != sym]
+        if len(others) >= max(1, int(max_correlated)):
+            return False, f"max_correlated_exposure_reached:{len(others)}/{max_correlated}"
+        return True, "ok"
+

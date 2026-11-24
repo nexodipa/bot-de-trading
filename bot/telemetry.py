@@ -732,3 +732,30 @@ class Telemetry:
 
 def build_telemetry(cfg: BotConfig) -> Telemetry:
     return Telemetry(cfg)
+
+
+def prune_old_hold_events(db_path: str, retention_days: int = 14) -> int:
+    """Elimina filas redundantes `event='hold'` más antiguas que `retention_days`.
+
+    Preserva intactas todas las operaciones reales, errores, auto_tune y publicaciones.
+    """
+    if not db_path:
+        return 0
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=max(1, int(retention_days)))).isoformat()
+    try:
+        conn = _safe_sqlite_connect(db_path, timeout=5.0)
+        try:
+            with conn:
+                cur = conn.execute(
+                    "DELETE FROM events WHERE event = 'hold' AND ts < ?",
+                    (cutoff_iso,),
+                )
+                deleted = int(cur.rowcount or 0)
+            if deleted > 0:
+                logging.info("Retención SQLite: %d eventos 'hold' antiguos (>%dd) purgados.", deleted, retention_days)
+            return deleted
+        finally:
+            conn.close()
+    except Exception as exc:
+        logging.debug("Error en retención SQLite: %s", exc)
+        return 0

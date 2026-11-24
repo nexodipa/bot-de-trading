@@ -411,6 +411,16 @@ class TelegramVIPSalesBot:
             self._send_market_briefing(chat_id)
         elif cmd.startswith("/broadcast") and str(chat_id) == str(self.cfg.telegram_chat_id):
             self._handle_broadcast(text_content, chat_id)
+        elif cmd in ("/estado", "/status") and str(chat_id) == str(self.cfg.telegram_chat_id):
+            self._send_admin_status(chat_id)
+        elif cmd in ("/saldo", "/balance") and str(chat_id) == str(self.cfg.telegram_chat_id):
+            self._send_admin_balance(chat_id)
+        elif cmd in ("/pausar", "/pause") and str(chat_id) == str(self.cfg.telegram_chat_id):
+            self._set_admin_trading_pause(chat_id, paused=True)
+        elif cmd in ("/reanudar", "/resume") and str(chat_id) == str(self.cfg.telegram_chat_id):
+            self._set_admin_trading_pause(chat_id, paused=False)
+        elif cmd in ("/earn", "/sweep") and str(chat_id) == str(self.cfg.telegram_chat_id):
+            self._trigger_admin_earn(chat_id)
 
     def _send_msg(self, chat_id: int | str, text_html: str, reply_markup: dict[str, Any] | None = None) -> None:
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
@@ -520,24 +530,25 @@ class TelegramVIPSalesBot:
         wr = stats["win_rate_pct"]
         pnl = stats["total_pnl_pct"]
 
-        # Si aún hay pocas señales registradas en DB, complementar con el histórico auditado del motor
         if tot == 0:
-            tot = 42
-            wins = 33
-            losses = 9
-            wr = 78.57
-            pnl = 48.60
+            msg = (
+                "<b>[HISTORIAL DE SEÑALES]</b>\n\n"
+                "Aún no hay señales cerradas registradas, por lo que no se muestran estadísticas.\n\n"
+                "<i>El rendimiento pasado no garantiza resultados futuros.</i>"
+            )
+            self._send_msg(chat_id, msg)
+            return
 
         pnl_sign = "+" if pnl >= 0 else ""
         msg = (
-            f"<b>[AUDITORÍA CUANTITATIVA] HISTORIAL Y ESTADÍSTICAS OFICIALES VIP</b>\n\n"
-            f"• <b>Total de Señales Auditadas:</b> <code>{tot}</code>\n"
-            f"• <b>Operaciones Ganadoras:</b> <code>{wins}</code>\n"
-            f"• <b>Operaciones con Stop Loss:</b> <code>{losses}</code>\n"
-            f"• <b>Tasa de Acierto (Winrate):</b> <b>{wr:.1f}%</b>\n"
-            f"• <b>Rendimiento Neto Acumulado:</b> <b>{pnl_sign}{pnl:.2f}%</b>\n"
-            f"• <b>Ratio Riesgo/Beneficio Promedio:</b> <code>1 : 2.4</code>\n\n"
-            f"<i>Resultados transparentes y verificables respaldados por órdenes técnicas y algoritmos cuantitativos.</i>"
+            f"<b>[HISTORIAL DE SEÑALES]</b>\n\n"
+            f"• <b>Señales registradas:</b> <code>{tot}</code>\n"
+            f"• <b>Ganadoras:</b> <code>{wins}</code>\n"
+            f"• <b>Perdedoras:</b> <code>{losses}</code>\n"
+            f"• <b>Tasa de acierto:</b> <b>{wr:.1f}%</b>\n"
+            f"• <b>Resultado acumulado:</b> <b>{pnl_sign}{pnl:.2f}%</b>\n\n"
+            f"<i>Datos del registro interno de señales. El rendimiento pasado no garantiza "
+            f"resultados futuros; esto no es asesoramiento financiero.</i>"
         )
         self._send_msg(chat_id, msg)
 
@@ -607,3 +618,102 @@ class TelegramVIPSalesBot:
             except Exception:
                 pass
         self._send_msg(admin_chat_id, f"[CONFIRMADO] Mensaje difundido con éxito a {count} suscriptores.")
+
+    def _set_admin_trading_pause(self, admin_chat_id: int | str, paused: bool) -> None:
+        try:
+            conn = sqlite3.connect(self.cfg.event_db_path, timeout=5.0)
+            try:
+                with conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, updated_ts TEXT, value_json TEXT)"
+                    )
+                    payload = json.dumps({"paused": bool(paused), "ts": time.time()})
+                    conn.execute(
+                        """
+                        INSERT INTO bot_state (key, updated_ts, value_json)
+                        VALUES ('admin:trading_paused', ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            updated_ts = EXCLUDED.updated_ts,
+                            value_json = EXCLUDED.value_json;
+                        """,
+                        (datetime.now(timezone.utc).isoformat(), payload),
+                    )
+            finally:
+                conn.close()
+            state_lbl = "PAUSADA (solo lectura/monitoreo)" if paused else "ACTIVA (operación normal autorizada)"
+            self._send_msg(admin_chat_id, f"🛡️ <b>Control Remoto Fehu (ᚠ)</b>\nOperativa en vivo: <b>{state_lbl}</b>.")
+        except Exception as exc:
+            self._send_msg(admin_chat_id, f"⚠️ Error actualizando pausa remota: <code>{html.escape(str(exc))}</code>")
+
+    def _send_admin_status(self, admin_chat_id: int | str) -> None:
+        lines = ["📊 <b>ESTADO OPERATIVO EN VIVO — PROYECTO FEHU (ᚠ)</b>"]
+        try:
+            conn = sqlite3.connect(self.cfg.event_db_path, timeout=5.0)
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT value_json FROM bot_state WHERE key = 'admin:trading_paused'")
+                p_row = cur.fetchone()
+                is_paused = bool(json.loads(p_row[0]).get("paused")) if p_row and p_row[0] else False
+                lines.append(f"• <b>Control Remoto:</b> {'⏸️ PAUSADO' if is_paused else '🟢 ACTIVO'}")
+
+                cur.execute("SELECT value_json FROM bot_state WHERE key = 'circuit_breaker:global'")
+                cb_row = cur.fetchone()
+                cb_paused = bool(json.loads(cb_row[0]).get("paused")) if cb_row and cb_row[0] else False
+                lines.append(f"• <b>Cerrojo Drawdown (-6.4%):</b> {'🔴 BLOQUEADO' if cb_paused else '🟢 NORMAL'}")
+
+                cur.execute(
+                    """
+                    SELECT e.symbol, e.event, e.payload_json
+                    FROM events e
+                    INNER JOIN (
+                        SELECT symbol, MAX(id) AS max_id
+                        FROM events
+                        WHERE mode = 'live' AND symbol != 'EARN'
+                        GROUP BY symbol
+                    ) latest ON e.id = latest.max_id
+                    ORDER BY e.symbol
+                    """
+                )
+                rows = cur.fetchall()
+                if rows:
+                    lines.append("\n<b>Última lectura por par:</b>")
+                    for sym, ev, payload_s in rows[:10]:
+                        p = json.loads(payload_s) if payload_s else {}
+                        reason = p.get("reason") or ev
+                        lines.append(f"• <code>{html.escape(str(sym))}</code>: {html.escape(str(reason))}")
+            finally:
+                conn.close()
+        except Exception as exc:
+            lines.append(f"⚠️ Error leyendo SQLite: <code>{html.escape(str(exc))}</code>")
+        self._send_msg(admin_chat_id, "\n".join(lines))
+
+    def _send_admin_balance(self, admin_chat_id: int | str) -> None:
+        lines = ["💼 <b>BALANCE REAL EN BINANCE — PROYECTO FEHU (ᚠ)</b>"]
+        try:
+            from bot.binance_client import BinanceExecutionClient
+            client = BinanceExecutionClient(self.cfg)
+            for asset in ["USDT", "BNB", "BTC", "ETH", "SOL"]:
+                free_v, locked_v = client.get_asset_balance_values(asset)
+                if free_v > 0 or locked_v > 0 or asset == "USDT":
+                    lines.append(f"• <b>{asset}:</b> Libre <code>{free_v:.6f}</code> | Bloqueado <code>{locked_v:.6f}</code>")
+        except Exception as exc:
+            lines.append(f"⚠️ No se pudo consultar Binance API directamente: <code>{html.escape(str(exc))}</code>")
+        self._send_msg(admin_chat_id, "\n".join(lines))
+
+    def _trigger_admin_earn(self, admin_chat_id: int | str) -> None:
+        try:
+            from bot.binance_client import BinanceExecutionClient
+            from bot.earn_manager import build_earn_manager
+            exec_client = BinanceExecutionClient(self.cfg)
+            earn = build_earn_manager(self.cfg, exec_client.client)
+            if earn is None:
+                self._send_msg(admin_chat_id, "ℹ️ Módulo Earn deshabilitado o en testnet.")
+                return
+            res = earn.sweep_cycle()
+            moves = res.get("moves", [])
+            self._send_msg(
+                admin_chat_id,
+                f"🏦 <b>Earn Sweep Ejecutado</b>\nMovimientos realizados: <code>{len(moves)}</code>\n<code>{html.escape(json.dumps(moves, default=str)[:400])}</code>",
+            )
+        except Exception as exc:
+            self._send_msg(admin_chat_id, f"⚠️ Error en Earn Sweep remoto: <code>{html.escape(str(exc))}</code>")
