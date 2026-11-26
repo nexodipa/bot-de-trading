@@ -807,6 +807,19 @@ class LiveTrader:
         except Exception as e:
             logging.warning(f"[{self.cfg.symbol}] No se pudo sincronizar el reloj en step(): {e}")
 
+        # Refrescar filtros de exchangeInfo periódicamente (cada 6h) para prevenir errores -1013 por caché obsoleto
+        now_epoch = time.time()
+        last_flt_ts = float(getattr(self, "_filters_updated_ts", 0.0) or 0.0)
+        if last_flt_ts <= 0.0:
+            self._filters_updated_ts = now_epoch
+        elif now_epoch - last_flt_ts >= 21600.0:
+            try:
+                self.symbol_filters = self.exec.get_symbol_filters(self.cfg.symbol)
+                self._filters_updated_ts = now_epoch
+                logging.info("[%s] Filtros exchangeInfo actualizados (TTL 6h).", self.cfg.symbol)
+            except Exception as f_exc:
+                logging.debug("[%s] No se pudieron refrescar filtros exchangeInfo: %s", self.cfg.symbol, f_exc)
+
         # Cargar configuración auto-optimizada si existe
         self.load_optimal_config()
 
@@ -976,15 +989,33 @@ class LiveTrader:
                         except Exception as e:
                             logging.warning(f"Error al cancelar SL anterior {db_pos.stop_loss_order_id}: {e}")
                     try:
-                        limit_price = new_stop * (1 - self.cfg.slippage)
-                        sl_order = self.exec.create_stop_loss_limit(
-                            self.cfg.symbol,
-                            self.position.quantity,
-                            new_stop,
-                            limit_price,
-                            self.symbol_filters
-                        )
-                        sl_order_id = str(sl_order.get("orderId"))
+                        sl_gap_buf = max(self.cfg.slippage * 4.0, 0.004)
+                        limit_price = new_stop * (1 - sl_gap_buf)
+                        tp_target = float(db_pos.take_profit_price or self.position.take_profit_price or 0.0)
+                        if (
+                            isinstance(self.exec, BinanceExecutionClient)
+                            and tp_target > max(close, new_stop) * 1.003
+                        ):
+                            oco_res = self.exec.create_oco_sell(
+                                self.cfg.symbol,
+                                self.position.quantity,
+                                tp_target,
+                                new_stop,
+                                limit_price,
+                                self.symbol_filters,
+                            )
+                            sl_order_id = str(oco_res.get("sl_order_id") or oco_res.get("orderListId") or "")
+                            if oco_res.get("tp_order_id"):
+                                db_pos.take_profit_order_id = str(oco_res["tp_order_id"])
+                        else:
+                            sl_order = self.exec.create_stop_loss_limit(
+                                self.cfg.symbol,
+                                self.position.quantity,
+                                new_stop,
+                                limit_price,
+                                self.symbol_filters
+                            )
+                            sl_order_id = str(sl_order.get("orderId"))
                         self.position.stop_price = new_stop
                         db_pos.stop_price = new_stop
                         db_pos.stop_loss_order_id = sl_order_id
@@ -1431,7 +1462,17 @@ class LiveTrader:
             exec_qty = _to_float(order.get("executedQty"), qty)
             entry_price = quote_qty / exec_qty if exec_qty > 0 else entry_ref
 
-        executed_qty = _to_float(order.get("executedQty"), qty)
+        executed_qty = BinanceExecutionClient.compute_net_filled_qty(order, self.base_asset, qty)
+        if isinstance(self.exec, BinanceExecutionClient):
+            try:
+                live_base_free, _ = self.exec.get_asset_balance_values(self.base_asset)
+                if live_base_free > 0:
+                    executed_qty = min(executed_qty, live_base_free)
+            except Exception:
+                pass
+            norm_exec = self.exec.normalize_quantity(executed_qty, self.symbol_filters)
+            if norm_exec > 0:
+                executed_qty = norm_exec
         if executed_qty <= 0:
             executed_qty = qty
 
@@ -1464,37 +1505,81 @@ class LiveTrader:
         sl_order_id = None
         tp_order_id = None
         sl_placed = False
+        oco_placed = False
+        sl_gap_buf = max(self.cfg.slippage * 4.0, 0.004)
 
-        # Colocar órdenes nativas de SL en Binance con reintento (Anti-Orphan Pipeline)
-        logging.info("Colocando órdenes de protección SL nativas en Binance...")
-        for sl_attempt in range(2):
+        # En producción Spot (BinanceExecutionClient), usar OCO nativo para evitar doble bloqueo de saldo (-2010 en TP)
+        if isinstance(self.exec, BinanceExecutionClient):
             try:
-                sl_cid = generate_client_order_id(self.cfg.symbol, "STOP", int(time.time() * 1000))
-                limit_sl_price = stop * (1 - self.cfg.slippage)
-                sl_order = self.exec.create_stop_loss_limit(
+                oco_cid = generate_client_order_id(self.cfg.symbol, "OCO", int(time.time() * 1000))
+                limit_sl_price = stop * (1 - sl_gap_buf)
+                oco_order = self.exec.create_oco_sell(
                     self.cfg.symbol,
                     executed_qty,
+                    take,
                     stop,
                     limit_sl_price,
                     self.symbol_filters,
-                    newClientOrderId=sl_cid
+                    listClientOrderId=oco_cid,
                 )
-                sl_order_id = str(sl_order.get("orderId"))
-                db_pos.stop_loss_order_id = sl_order_id
-                self.db_session.commit()
-                sl_placed = True
-                logging.info(f"Orden de Stop Loss colocada. ID: {sl_order_id}")
-                break
-            except Exception as e:
-                logging.warning(f"Intento {sl_attempt+1}/2 falló al colocar Stop Loss: {e}")
-                time.sleep(0.3)
+                sl_order_id = str(oco_order.get("sl_order_id") or oco_order.get("orderListId") or "")
+                tp_order_id = str(oco_order.get("tp_order_id") or "") or None
+                if sl_order_id:
+                    db_pos.stop_loss_order_id = sl_order_id
+                    if tp_order_id:
+                        db_pos.take_profit_order_id = tp_order_id
+                    self.db_session.commit()
+                    sl_placed = True
+                    oco_placed = True
+                    logging.info(f"Orden OCO nativa colocada (SL ID: {sl_order_id}, TP ID: {tp_order_id}).")
+            except Exception as oco_exc:
+                logging.warning(f"OCO nativo rechazado ({oco_exc}); cayendo a Stop Loss individual...")
+
+        # Colocar órdenes nativas de SL en Binance con reintento si OCO no fue usado (Anti-Orphan Pipeline)
+        if not sl_placed:
+            logging.info("Colocando órdenes de protección SL nativas en Binance...")
+            for sl_attempt in range(2):
+                try:
+                    if sl_attempt == 1 and "-1013" in str(locals().get("last_sl_err", "")):
+                        try:
+                            self.symbol_filters = self.exec.get_symbol_filters(self.cfg.symbol)
+                        except Exception:
+                            pass
+                    sl_cid = generate_client_order_id(self.cfg.symbol, "STOP", int(time.time() * 1000))
+                    limit_sl_price = stop * (1 - sl_gap_buf)
+                    sl_order = self.exec.create_stop_loss_limit(
+                        self.cfg.symbol,
+                        executed_qty,
+                        stop,
+                        limit_sl_price,
+                        self.symbol_filters,
+                        newClientOrderId=sl_cid
+                    )
+                    sl_order_id = str(sl_order.get("orderId"))
+                    db_pos.stop_loss_order_id = sl_order_id
+                    self.db_session.commit()
+                    sl_placed = True
+                    logging.info(f"Orden de Stop Loss colocada. ID: {sl_order_id}")
+                    break
+                except Exception as e:
+                    last_sl_err = e
+                    logging.warning(f"Intento {sl_attempt+1}/2 falló al colocar Stop Loss: {e}")
+                    time.sleep(0.3)
 
         if not sl_placed:
             logging.error("FALLO CRÍTICO al colocar Stop Loss en Binance. Activando fallback anti-huérfano...")
             sold = False
             try:
+                emerg_qty = executed_qty
+                if isinstance(self.exec, BinanceExecutionClient):
+                    try:
+                        b_free, _ = self.exec.get_asset_balance_values(self.base_asset)
+                        if b_free > 0:
+                            emerg_qty = self.exec.normalize_quantity(min(executed_qty, b_free), self.symbol_filters)
+                    except Exception:
+                        pass
                 fsell_cid = generate_client_order_id(self.cfg.symbol, "FSEL", int(time.time() * 1000))
-                sell_order = self.exec.create_market_sell(self.cfg.symbol, executed_qty, newClientOrderId=fsell_cid)
+                sell_order = self.exec.create_market_sell(self.cfg.symbol, emerg_qty, newClientOrderId=fsell_cid)
                 sell_fills = sell_order.get("fills", []) if isinstance(sell_order, dict) else []
                 sell_exit_price = calculate_vwap_fills(sell_fills, stop)
                 self._close_db_position(db_pos, sell_exit_price, datetime.utcnow(), "anti_orphan_emergency_sell")
@@ -1522,22 +1607,23 @@ class LiveTrader:
                 self.last_processed_close_time = now
                 return {"time": now.isoformat(), "event": "live_error", "reason": "UNHEDGED_CRITICAL: sl_and_emergency_sell_failed"}
 
-        # Si el SL se colocó con éxito, intentar colocar Take Profit
-        try:
-            tp_cid = generate_client_order_id(self.cfg.symbol, "TAKE", int(time.time() * 1000))
-            tp_order = self.exec.create_take_profit_limit(
-                self.cfg.symbol,
-                executed_qty,
-                take,
-                take,
-                self.symbol_filters,
-                newClientOrderId=tp_cid
-            )
-            tp_order_id = str(tp_order.get("orderId"))
-            db_pos.take_profit_order_id = tp_order_id
-            logging.info(f"Orden de Take Profit colocada. ID: {tp_order_id}")
-        except Exception as e:
-            logging.warning(f"Error al colocar Take Profit en Binance: {e}. Se gestionará de forma manual si falla.")
+        # Si el SL individual se colocó sin OCO, intentar colocar Take Profit
+        if not oco_placed:
+            try:
+                tp_cid = generate_client_order_id(self.cfg.symbol, "TAKE", int(time.time() * 1000))
+                tp_order = self.exec.create_take_profit_limit(
+                    self.cfg.symbol,
+                    executed_qty,
+                    take,
+                    take,
+                    self.symbol_filters,
+                    newClientOrderId=tp_cid
+                )
+                tp_order_id = str(tp_order.get("orderId"))
+                db_pos.take_profit_order_id = tp_order_id
+                logging.info(f"Orden de Take Profit colocada. ID: {tp_order_id}")
+            except Exception as e:
+                logging.warning(f"Error al colocar Take Profit en Binance: {e}. Se gestionará de forma manual si falla.")
 
         db_pos.state = OrderState.FILLED.value
         self.db_session.commit()

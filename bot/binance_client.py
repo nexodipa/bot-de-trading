@@ -298,6 +298,19 @@ class BinanceExecutionClient:
                     if attempt < max_attempts:
                         continue
 
+                # Protección contra baneo de IP HTTP 418 y exceso de peso -1003 (Too Many Requests)
+                if "418" in err_msg or "ip banned" in err_msg.lower():
+                    logger.error("HTTP 418 detectado (IP temporalmente bloqueada por Binance). Abortando reintentos rápidos para no extender sanción.")
+                    raise
+
+                if "-1003" in err_msg or "too many requests" in err_msg.lower():
+                    if attempt >= max_attempts:
+                        raise
+                    cooloff = max(self.retry_policy.calculate_delay(attempt, None), 5.0 * (attempt + 1))
+                    logger.warning("Límite de peso Binance (-1003) detectado. Enfriando %.1fs antes de reintentar...", cooloff)
+                    time.sleep(cooloff)
+                    continue
+
                 if not self.retry_policy.is_retryable_exception(e):
                     raise
 
@@ -328,6 +341,15 @@ class BinanceExecutionClient:
         if last_exc is not None:
             raise last_exc
 
+    @staticmethod
+    def format_plain_decimal(value: float | str | Decimal) -> str:
+        """Formatea un número decimal sin notación científica ('9e-05' -> '0.00009') ni basura IEEE-754."""
+        d = Decimal(str(value))
+        s = f"{d:f}"
+        if "." in s:
+            s = s.rstrip("0").rstrip(".")
+        return s or "0"
+
     def create_market_buy(
         self,
         symbol: str,
@@ -340,7 +362,7 @@ class BinanceExecutionClient:
             "symbol": symbol.upper(),
             "side": "BUY",
             "type": "MARKET",
-            "quantity": quantity,
+            "quantity": self.format_plain_decimal(quantity),
         }
         if client_id:
             params["newClientOrderId"] = client_id
@@ -358,7 +380,7 @@ class BinanceExecutionClient:
             "symbol": symbol.upper(),
             "side": "SELL",
             "type": "MARKET",
-            "quantity": quantity,
+            "quantity": self.format_plain_decimal(quantity),
         }
         if client_id:
             params["newClientOrderId"] = client_id
@@ -487,20 +509,14 @@ class BinanceExecutionClient:
 
     def format_price(self, price: float, filters: SymbolFilters) -> str:
         normalized = self.normalize_price(price, filters)
-        tick_str = f"{filters.tick_size:.10f}".rstrip('0')
-        if '.' in tick_str:
-            decimals = len(tick_str.split('.')[1])
-        else:
-            decimals = 0
+        tick_str = self.format_plain_decimal(filters.tick_size)
+        decimals = len(tick_str.split(".")[1]) if "." in tick_str else 0
         return f"{normalized:.{decimals}f}"
 
     def format_quantity(self, quantity: float, filters: SymbolFilters) -> str:
         normalized = self.normalize_quantity(quantity, filters)
-        step_str = f"{filters.step_size:.10f}".rstrip('0')
-        if '.' in step_str:
-            decimals = len(step_str.split('.')[1])
-        else:
-            decimals = 0
+        step_str = self.format_plain_decimal(filters.step_size)
+        decimals = len(step_str.split(".")[1]) if "." in step_str else 0
         return f"{normalized:.{decimals}f}"
 
     def create_stop_loss_limit(
@@ -556,6 +572,61 @@ class BinanceExecutionClient:
         if client_id:
             params["newClientOrderId"] = client_id
         return self._call_signed(self.client.create_order, **params)
+
+    def create_oco_sell(
+        self,
+        symbol: str,
+        quantity: float,
+        take_profit_price: float,
+        stop_price: float,
+        stop_limit_price: float,
+        filters: SymbolFilters,
+        listClientOrderId: str | None = None,
+    ) -> dict[str, Any]:
+        """Coloca orden OCO nativa en Spot (Take Profit LIMIT_MAKER + Stop Loss STOP_LOSS_LIMIT) sin doble bloqueo de saldo."""
+        qty_str = self.format_quantity(quantity, filters)
+        tp_str = self.format_price(take_profit_price, filters)
+        stop_str = self.format_price(stop_price, filters)
+        stop_limit_str = self.format_price(stop_limit_price, filters)
+        params: dict[str, Any] = {
+            "symbol": symbol.upper(),
+            "side": "SELL",
+            "quantity": qty_str,
+            "price": tp_str,
+            "stopPrice": stop_str,
+            "stopLimitPrice": stop_limit_str,
+            "stopLimitTimeInForce": "GTC",
+        }
+        if listClientOrderId:
+            params["listClientOrderId"] = listClientOrderId
+        res = self._call_signed(self.client.create_oco_order, **params)
+        sl_id = None
+        tp_id = None
+        if isinstance(res, dict):
+            for rep in res.get("orderReports", []) or []:
+                otype = str(rep.get("type", "")).upper()
+                if "STOP_LOSS" in otype:
+                    sl_id = str(rep.get("orderId", "")) or None
+                elif otype in {"LIMIT_MAKER", "LIMIT", "TAKE_PROFIT_LIMIT"}:
+                    tp_id = str(rep.get("orderId", "")) or None
+            res["sl_order_id"] = sl_id
+            res["tp_order_id"] = tp_id
+        return res
+
+    @staticmethod
+    def compute_net_filled_qty(order: dict[str, Any], base_asset: str, default_qty: float) -> float:
+        """Resta comisiones cobradas en el activo base (cuando no hay BNB suficiente) para evitar error -2010 al vender."""
+        if not isinstance(order, dict):
+            return max(float(default_qty), 0.0)
+        raw_exec = BinanceExecutionClient._to_float(order.get("executedQty"), default_qty)
+        if raw_exec <= 0:
+            raw_exec = float(default_qty)
+        base_comm = 0.0
+        target_asset = (base_asset or "").upper()
+        for fill in order.get("fills", []) or []:
+            if isinstance(fill, dict) and str(fill.get("commissionAsset", "")).upper() == target_asset:
+                base_comm += BinanceExecutionClient._to_float(fill.get("commission"), 0.0)
+        return max(raw_exec - base_comm, 0.0)
 
     def cancel_order(
         self,
