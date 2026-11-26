@@ -421,6 +421,8 @@ class TelegramVIPSalesBot:
             self._set_admin_trading_pause(chat_id, paused=False)
         elif cmd in ("/earn", "/sweep") and str(chat_id) == str(self.cfg.telegram_chat_id):
             self._trigger_admin_earn(chat_id)
+        elif cmd in ("/shadow", "/expectativa") and str(chat_id) == str(self.cfg.telegram_chat_id):
+            self._send_admin_shadow_summary(chat_id)
 
     def _send_msg(self, chat_id: int | str, text_html: str, reply_markup: dict[str, Any] | None = None) -> None:
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
@@ -717,3 +719,21 @@ class TelegramVIPSalesBot:
             )
         except Exception as exc:
             self._send_msg(admin_chat_id, f"⚠️ Error en Earn Sweep remoto: <code>{html.escape(str(exc))}</code>")
+
+    def _send_admin_shadow_summary(self, admin_chat_id: int | str) -> None:
+        try:
+            from bot.shadow_tracker import ShadowTracker
+            st = ShadowTracker(self.cfg.event_db_path).get_summary()
+            wr_txt = f"{st['win_rate_pct']:.1f}%" if st["win_rate_pct"] is not None else "n/d (sin cierres)"
+            pf_txt = f"{st['profit_factor']:.2f}" if st["profit_factor"] is not None else "n/d"
+            msg = (
+                "🧪 <b>SHADOW TRACKER — EXPECTATIVA MATEMÁTICA EN TIEMPO REAL</b>\n\n"
+                f"• <b>Señales Abiertas:</b> <code>{st['open_count']}</code>\n"
+                f"• <b>Señales Cerradas:</b> <code>{st['closed_count']}</code>\n"
+                f"• <b>Win Rate Neto (tras comisiones):</b> <code>{wr_txt}</code>\n"
+                f"• <b>Profit Factor:</b> <code>{pf_txt}</code>\n"
+                f"• <b>Retorno Neto Promedio por Señal:</b> <code>{st['avg_net_pnl_pct']:+.2f}%</code>"
+            )
+            self._send_msg(admin_chat_id, msg)
+        except Exception as exc:
+            self._send_msg(admin_chat_id, f"⚠️ Error consultando ShadowTracker: <code>{html.escape(str(exc))}</code>")

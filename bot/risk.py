@@ -7,7 +7,7 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
@@ -205,6 +205,60 @@ def validate_volatility_regime(
     if ratio > max_ratio:
         return False, float(ratio), "extreme_volatility_rejected"
     return True, float(ratio), "ok"
+
+
+def validate_whipsaw_and_macro_guard(
+    klines_df: pd.DataFrame,
+    now_utc: datetime | None = None,
+) -> tuple[bool, str]:
+    """Escudo contra mechazos de barrido bilateral (stop-hunt) y ventanas de choque macro (FOMC/CPI).
+
+    Bloquea entradas cuando:
+    1. La última vela cerrada exhibe mechas bilaterales extremas (rango > 2.2x ATR14, mecha superior > 30%,
+       mecha inferior > 30% y suma de mechas > 2.5x cuerpo).
+    2. Estamos en ventana FOMC de miércoles (18:50-19:40 UTC) con expansión brusca de rango (> 1.6x ATR14).
+    """
+    if klines_df is None or len(klines_df) < 15 or "open" not in klines_df.columns:
+        return True, "ok"
+
+    high = klines_df["high"].astype(float)
+    low = klines_df["low"].astype(float)
+    close = klines_df["close"].astype(float)
+    open_s = klines_df["open"].astype(float)
+    prev_close = close.shift(1)
+    tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
+    atr14 = float(tr.iloc[-15:-1].mean())
+    if atr14 <= 0 or math.isnan(atr14):
+        return True, "ok"
+
+    h_last = float(high.iloc[-1])
+    l_last = float(low.iloc[-1])
+    c_last = float(close.iloc[-1])
+    o_last = float(open_s.iloc[-1])
+    rng = h_last - l_last
+    if rng <= 0:
+        return True, "ok"
+
+    body = abs(c_last - o_last)
+    upper_wick = h_last - max(o_last, c_last)
+    lower_wick = min(o_last, c_last) - l_last
+
+    if (
+        rng > 2.2 * atr14
+        and upper_wick > 0.30 * rng
+        and lower_wick > 0.30 * rng
+        and (upper_wick + lower_wick) > 2.5 * max(body, 1e-9)
+    ):
+        return False, "macro_whipsaw_wick_detected"
+
+    if now_utc is not None:
+        dt_utc = now_utc.astimezone(timezone.utc) if now_utc.tzinfo else now_utc
+        minute_of_day = dt_utc.hour * 60 + dt_utc.minute
+        # Ventana FOMC miércoles 18:50-19:40 UTC con volatilidad expandida
+        if dt_utc.weekday() == 2 and (18 * 60 + 50) <= minute_of_day <= (19 * 60 + 40) and rng > 1.6 * atr14:
+            return False, "fomc_macro_volatility_window"
+
+    return True, "ok"
 
 
 def audit_post_fill_slippage(
@@ -648,4 +702,11 @@ class RiskManager:
         if len(others) >= max(1, int(max_correlated)):
             return False, f"max_correlated_exposure_reached:{len(others)}/{max_correlated}"
         return True, "ok"
+
+    def validate_whipsaw_guard(
+        self,
+        klines_df: pd.DataFrame,
+        now_utc: datetime | None = None,
+    ) -> tuple[bool, str]:
+        return validate_whipsaw_and_macro_guard(klines_df, now_utc=now_utc)
 

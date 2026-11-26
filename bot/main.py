@@ -880,7 +880,7 @@ class LiveTrader:
             atr(analysis_df["high"], analysis_df["low"], analysis_df["close"], 14).iloc[-1]
         )
 
-        # Monitorear señales VIP activas contra precios de la vela actual
+        # Monitorear señales VIP activas y operaciones Shadow contra precios de la vela actual
         try:
             from bot.vip_signal_bot import VIPSignalTracker
             tracker = VIPSignalTracker(self.cfg.event_db_path)
@@ -890,6 +890,14 @@ class LiveTrader:
                 tracker.close()
         except Exception as track_exc:
             logging.debug("Error al verificar tracker VIP: %s", track_exc)
+
+        try:
+            from bot.shadow_tracker import ShadowTracker
+            ShadowTracker(self.cfg.event_db_path).update_open_trades(
+                self.cfg.symbol, high=high, low=low, close=close, exit_ts=now.isoformat()
+            )
+        except Exception as sh_exc:
+            logging.debug("Error al actualizar ShadowTracker: %s", sh_exc)
 
         signal = self.strategy.generate(
             analysis_df,
@@ -1214,6 +1222,16 @@ class LiveTrader:
                 "volatility_ratio": vol_ratio,
             }
 
+        # Escudo contra mechazos bilaterales (stop-hunt) y ventanas de choque macro (FOMC/CPI)
+        whip_allowed, whip_reason = self.risk.validate_whipsaw_guard(analysis_df, now_utc=now)
+        if not whip_allowed:
+            self.last_processed_close_time = now
+            return {
+                "time": now.isoformat(),
+                "event": "risk_pause",
+                "reason": whip_reason,
+            }
+
         # Salvaguarda de circuit breaker global y cerrojo fiduciario (-6.4%)
         cb_allowed, cb_reason = self.risk.check_global_circuit_breaker(self._equity(close))
         if not cb_allowed:
@@ -1265,6 +1283,22 @@ class LiveTrader:
                     "reason": slip_reason,
                     "projected_slippage": projected_slip,
                 }
+
+        # Registrar señal autorizada en ShadowTracker (auditoría de expectativa real incluso si falta liquidez en vivo)
+        try:
+            from bot.shadow_tracker import ShadowTracker
+            ShadowTracker(self.cfg.event_db_path).record_signal(
+                symbol=self.cfg.symbol,
+                strategy_mode=self.cfg.strategy_mode,
+                entry_price=entry_ref,
+                stop_price=stop,
+                take_price=take,
+                fee_rate=self.cfg.fee_rate,
+                note=signal.reason,
+                entry_ts=now.isoformat(),
+            )
+        except Exception as sh_rec_exc:
+            logging.debug("Error registrando señal en ShadowTracker: %s", sh_rec_exc)
 
         # Redimir de Simple Earn Flexible si falta liquidez para esta entrada
         if self.earn is not None and quote_free < self.cfg.live_max_quote_per_trade:

@@ -458,6 +458,63 @@ class EarnManager:
             log.warning("Earn: fallo stack BNB: %s", exc)
             return {"ok": False, "reason": str(exc)}
 
+    def ensure_bnb_fee_reserve(
+        self,
+        min_bnb_usdt: float = 1.50,
+        topup_usdt: float = 5.50,
+        min_free_usdt_for_topup: float = 25.0,
+        telemetry: Any | None = None,
+    ) -> dict[str, Any]:
+        """Asegura reserva mínima de BNB en Spot para mantener el 25% de descuento en comisiones."""
+        try:
+            bnb_free = self._free_balance("BNB")
+            ticker = self.client.get_symbol_ticker(symbol="BNBUSDT")
+            bnb_price = _f(ticker.get("price") if isinstance(ticker, dict) else 0.0, 600.0)
+            if bnb_price <= 0:
+                bnb_price = 600.0
+            bnb_usdt = bnb_free * bnb_price
+        except Exception as exc:
+            return {"ok": False, "reason": str(exc)}
+
+        if bnb_usdt >= min_bnb_usdt:
+            return {"ok": True, "action": "sufficient_bnb", "bnb_usdt": round(bnb_usdt, 2)}
+
+        try:
+            usdt_free = self._free_balance("USDT")
+        except Exception:
+            usdt_free = 0.0
+
+        if usdt_free >= min_free_usdt_for_topup and topup_usdt >= 5.0:
+            if self.dry_run:
+                return {"ok": True, "action": "dry_run_topup", "quote_spent": topup_usdt}
+            try:
+                order = self.client.create_order(
+                    symbol="BNBUSDT",
+                    side="BUY",
+                    type="MARKET",
+                    quoteOrderQty=f"{topup_usdt:.2f}",
+                )
+                bought = _f(order.get("executedQty"))
+                log.info("Earn BNB Fee Reserve: recargados +%.6f BNB (%.2f USDT) para descuento de 25%%.", bought, topup_usdt)
+                return {"ok": True, "action": "auto_topup_executed", "bnb_bought": bought, "quote_spent": topup_usdt}
+            except Exception as exc:
+                return {"ok": False, "reason": str(exc)}
+
+        now_ts = datetime.now(timezone.utc).timestamp()
+        last_alert = float(getattr(self, "_last_bnb_alert_ts", 0.0) or 0.0)
+        if telemetry is not None and (now_ts - last_alert) >= 604800.0:
+            self._last_bnb_alert_ts = now_ts
+            try:
+                telemetry.alert(
+                    f"ℹ️ <b>Reserva de Comisiones BNB Baja</b>\n"
+                    f"Saldo BNB en Spot: <code>${bnb_usdt:.2f} USD</code> (recomendado >= ${min_bnb_usdt:.2f}).\n"
+                    f"La recarga automática requiere >= ${min_free_usdt_for_topup:.0f} USDT libres para no afectar tu capital operativo.",
+                    category="general",
+                )
+            except Exception:
+                pass
+        return {"ok": True, "action": "low_bnb_notified", "bnb_usdt": round(bnb_usdt, 2), "usdt_free": round(usdt_free, 2)}
+
     # ------------------------------------------------------------------
     # Dual Investment (buy-low, reglas estrictas)
     # ------------------------------------------------------------------
@@ -667,6 +724,8 @@ class EarnManager:
             dust = self.convert_dust()
             if dust.get("ok"):
                 summary["dust"] = dust
+            bnb_fee = self.ensure_bnb_fee_reserve(telemetry=telemetry)
+            summary["bnb_fee_reserve"] = bnb_fee
             if moves and telemetry is not None:
                 lines = ["<b>Earn</b> barrido automatico"]
                 for m in moves:
