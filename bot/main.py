@@ -752,15 +752,18 @@ class LiveTrader:
                     pass
 
         if quote_free > 0.0:
-            self.cash = quote_free
+            self.cash = quote_free + quote_locked
         else:
-            default_fallback = float(
-                getattr(self.cfg, "initial_balance", 0.0)
-                or getattr(self.cfg, "ibkr_standby_cash", 0.0)
-                or 10000.0
-            )
             cur_cash = float(self.cash) if (hasattr(self, "cash") and self.cash is not None) else 0.0
-            self.cash = max(cur_cash, quote_free, default_fallback, 10000.0)
+            if cur_cash > 0.0:
+                self.cash = cur_cash
+            else:
+                default_fallback = float(
+                    getattr(self.cfg, "initial_balance", 0.0)
+                    or getattr(self.cfg, "ibkr_standby_cash", 0.0)
+                    or 10000.0
+                )
+                self.cash = max(quote_free, default_fallback, 10000.0)
         return quote_free, quote_locked, base_free, base_locked
 
     @staticmethod

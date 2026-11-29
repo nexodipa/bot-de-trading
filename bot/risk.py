@@ -533,12 +533,20 @@ class RiskManager:
                             "reason": f"drawdown consolidado {global_drawdown:.2%}",
                             "timestamp": current_ts,
                         })
-                        cur.execute(
-                            "INSERT INTO bot_state (key, updated_ts, value_json) VALUES ('circuit_breaker:global', datetime('now'), ?) "
-                            "ON CONFLICT(key) DO UPDATE SET updated_ts=datetime('now'), value_json=excluded.value_json",
-                            (cb_payload,),
-                        )
-                        conn.commit()
+                    else:
+                        cb_payload = json.dumps({
+                            "status": CircuitBreakerStatus.NORMAL.value,
+                            "paused": False,
+                            "drawdown": global_drawdown,
+                            "reason": "ok",
+                            "timestamp": current_ts,
+                        })
+                    cur.execute(
+                        "INSERT INTO bot_state (key, updated_ts, value_json) VALUES ('circuit_breaker:global', datetime('now'), ?) "
+                        "ON CONFLICT(key) DO UPDATE SET updated_ts=datetime('now'), value_json=excluded.value_json",
+                        (cb_payload,),
+                    )
+                    conn.commit()
             except Exception as db_err:
                 logger.debug("Error sincronizando circuit breaker con SQLite: %s", db_err)
 
