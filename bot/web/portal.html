@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ArcaFid Quantitative · Resultados verificables</title>
+<script>
+(function () {
+  try {
+    var t = localStorage.getItem('arcafid_theme') || 'light';
+    document.documentElement.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light');
+  } catch (e) { document.documentElement.setAttribute('data-theme', 'light'); }
+})();
+</script>
+<style>
+:root, [data-theme="light"] {
+  --bg: #ffffff; --panel: #f6f7f9; --border: #e3e6eb; --text: #14171c; --muted: #5b6573;
+  --accent: #2563eb; --green: #15803d; --red: #b91c1c; --warn-bg: #fff7e0; --warn-border: #e6b800;
+}
+[data-theme="dark"] {
+  --bg: #0b0d10; --panel: #14181d; --border: #262c34; --text: #e8ebef; --muted: #8b95a3;
+  --accent: #60a5fa; --green: #4ade80; --red: #f87171; --warn-bg: #2a2410; --warn-border: #8a6d00;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.55;
+  font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1, "zero" 1; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 14px 24px; border-bottom: 1px solid var(--border); }
+.brand { font-weight: 800; letter-spacing: .02em; }
+.nav-right { display: flex; gap: 12px; align-items: center; }
+.theme-switcher { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.theme-switcher button { background: transparent; color: var(--muted); border: 0; padding: 6px 12px;
+  font: inherit; font-size: 12px; cursor: pointer; }
+.theme-switcher button.active { background: var(--accent); color: #fff; }
+main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 64px; }
+.banner { background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 10px;
+  padding: 12px 16px; margin-bottom: 24px; font-size: 14px; }
+h1 { font-size: 28px; margin: 0 0 8px; }
+h2 { font-size: 18px; margin: 36px 0 12px; }
+p.lead { color: var(--muted); max-width: 70ch; margin: 0 0 8px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+.card .lbl { font-size: 12px; color: var(--muted); }
+.card .val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+.card .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.up { color: var(--green); } .down { color: var(--red); }
+.chart-wrap { position: relative; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 10px; padding: 12px; }
+canvas { width: 100%; height: 260px; display: block; }
+#chartTooltip { position: absolute; pointer-events: none; display: none; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+.empty { color: var(--muted); font-size: 14px; padding: 24px; text-align: center; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 600; }
+td.num, th.num { text-align: right; }
+.table-wrap { overflow-x: auto; }
+ul.plain { padding-left: 18px; color: var(--muted); max-width: 75ch; }
+.btn { display: inline-block; border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px;
+  color: var(--text); text-decoration: none; font-size: 13px; background: var(--panel); margin-right: 8px; }
+footer { color: var(--muted); font-size: 12px; max-width: 75ch; margin-top: 40px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">ArcaFid Quantitative</div>
+  <div class="nav-right">
+    <div class="theme-switcher" id="themeSwitcher">
+      <button id="tbtnLight" class="active" onclick="setTheme('light')">☀ LUMINOSO</button>
+      <button id="tbtnDark" onclick="setTheme('dark')">☾ TERMINAL</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="banner" id="statusBanner">
+    <strong>Proyecto en fase de pruebas.</strong> No gestiona capital de terceros, no acepta depósitos
+    y no ofrece asesoramiento financiero. Las cifras de esta página se calculan en vivo desde las
+    operaciones registradas por el bot; si no hay suficientes, se indica como «n/d».
+  </div>
+
+  <h1>Resultados verificables</h1>
+  <p class="lead">Bot de trading algorítmico para criptoactivos (Binance Spot) y acciones/ETF (Interactive Brokers).
+    Esta página muestra únicamente estadísticas derivadas de operaciones reales o simuladas, con su origen indicado.</p>
+
+  <h2>Métricas</h2>
+  <div class="grid" id="kpis">
+    <div class="card"><div class="lbl">Origen de los datos</div><div class="val" id="kSource">—</div></div>
+    <div class="card"><div class="lbl">Operaciones cerradas</div><div class="val" id="kTrades">—</div><div class="sub" id="kTradesSub"></div></div>
+    <div class="card"><div class="lbl">Resultado neto</div><div class="val" id="kPnl">—</div></div>
+    <div class="card"><div class="lbl">Tasa de acierto</div><div class="val" id="kWin">—</div></div>
+    <div class="card"><div class="lbl">Profit factor</div><div class="val" id="kPf">—</div></div>
+    <div class="card"><div class="lbl">Sharpe por operación</div><div class="val" id="kSharpe">—</div><div class="sub">no anualizado</div></div>
+    <div class="card"><div class="lbl">Máx. drawdown</div><div class="val" id="kDd">—</div></div>
+  </div>
+
+  <h2>Curva de capital</h2>
+  <div class="chart-wrap">
+    <canvas id="equityChart"></canvas>
+    <div id="chartTooltip"></div>
+    <div class="empty" id="chartEmpty" style="display:none">Sin operaciones cerradas todavía.</div>
+  </div>
+
+  <h2>Últimas operaciones</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Activo</th><th>Entrada</th><th>Salida</th><th class="num">P. entrada</th>
+        <th class="num">P. salida</th><th class="num">PnL</th><th class="num">PnL %</th><th>Motivo</th></tr></thead>
+      <tbody id="tradeBody"><tr><td colspan="8" class="empty">Cargando…</td></tr></tbody>
+    </table>
+  </div>
+  <p style="margin-top:12px">
+    <a class="btn" href="/api/investor/report-csv">Descargar CSV</a>
+    <a class="btn" href="/api/investor/report-json">Descargar JSON</a>
+  </p>
+
+  <h2>Cómo opera</h2>
+  <ul class="plain">
+    <li>Estrategias por régimen de mercado: tendencia, ruptura, pullback y reversión a la media, con confirmación en varios marcos temporales.</li>
+    <li>Stop-loss y objetivo calculados con ATR; tamaño de posición según riesgo por operación.</li>
+    <li>Solo spot, sin apalancamiento. Límite de pérdida diaria y circuit breakers que detienen nuevas entradas.</li>
+    <li>Los costes (comisión y slippage) se incluyen en los backtests.</li>
+  </ul>
+
+  <footer>
+    El rendimiento pasado no garantiza resultados futuros. Operar con criptoactivos y renta variable implica riesgo de
+    pérdida total del capital. Nada de lo aquí publicado es una oferta de inversión ni asesoramiento financiero.
+  </footer>
+</main>
+
+<script>
+const THEME_STORAGE_KEY = 'arcafid_theme';
+let EQUITY = [];
+
+function fmt(n, d = 2) { return Number(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); }
+function nd(v, f) { return (v === null || v === undefined) ? 'n/d' : f(v); }
+
+function setTheme(theme) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
+  document.documentElement.classList.toggle('theme-light', t === 'light');
+  document.getElementById('tbtnLight').classList.toggle('active', t === 'light');
+  document.getElementById('tbtnDark').classList.toggle('active', t === 'dark');
+  try { localStorage.setItem(THEME_STORAGE_KEY, t); } catch (e) {}
+  drawChart();
+}
+
+function initTheme() {
+  let t = 'light';
+  try { t = localStorage.getItem(THEME_STORAGE_KEY) || 'light'; } catch (e) {}
+  setTheme(t);
+}
+
+function drawChart() {
+  const cv = document.getElementById('equityChart');
+  const empty = document.getElementById('chartEmpty');
+  if (!cv) return;
+  if (EQUITY.length < 2) { cv.style.display = 'none'; empty.style.display = 'block'; return; }
+  cv.style.display = 'block'; empty.style.display = 'none';
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const ctx = cv.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const line = dark ? '#60a5fa' : '#2563eb';
+  const min = Math.min(...EQUITY), max = Math.max(...EQUITY);
+  const pad = 8, span = (max - min) || 1;
+  const x = i => pad + (W - 2 * pad) * i / (EQUITY.length - 1);
+  const y = v => H - pad - (H - 2 * pad) * (v - min) / span;
+  ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = line; ctx.lineWidth = 2; ctx.beginPath();
+  EQUITY.forEach((v, i) => i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v)));
+  ctx.stroke();
+}
+
+(function wireTooltip() {
+  const cv = document.getElementById('equityChart');
+  const tip = document.getElementById('chartTooltip');
+  cv.addEventListener('mousemove', ev => {
+    if (EQUITY.length < 2) return;
+    const r = cv.getBoundingClientRect();
+    const i = Math.round((ev.clientX - r.left) / r.width * (EQUITY.length - 1));
+    const v = EQUITY[Math.max(0, Math.min(EQUITY.length - 1, i))];
+    tip.style.display = 'block';
+    tip.style.left = (ev.clientX - r.left + 12) + 'px';
+    tip.style.top = (ev.clientY - r.top + 12) + 'px';
+    tip.textContent = 'Operación ' + (i + 1) + ': ' + fmt(v);
+  });
+  cv.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+})();
+
+const SOURCES = {
+  live_closed_trades: 'Operaciones reales',
+  paper_trading: 'Simulación (paper)',
+  no_trades: 'Sin operaciones'
+};
+
+function renderStats(d) {
+  document.getElementById('kSource').textContent = SOURCES[d.source] || d.source;
+  document.getElementById('kTrades').textContent = d.total_trades;
+  document.getElementById('kTradesSub').textContent = d.sufficient_data
+    ? '' : 'Muestra insuficiente (mín. ' + d.min_trades_required + ')';
+  const pnl = document.getElementById('kPnl');
+  pnl.textContent = (d.net_pnl >= 0 ? '+' : '') + fmt(d.net_pnl);
+  pnl.className = 'val ' + (d.net_pnl >= 0 ? 'up' : 'down');
+  document.getElementById('kWin').textContent = nd(d.win_rate_pct, v => fmt(v, 1) + '%');
+  document.getElementById('kPf').textContent = nd(d.profit_factor, v => fmt(v, 2));
+  document.getElementById('kSharpe').textContent = nd(d.sharpe_per_trade, v => fmt(v, 2));
+  document.getElementById('kDd').textContent = nd(d.max_drawdown_pct, v => fmt(v, 2) + '%');
+  EQUITY = d.equity_curve || [];
+  drawChart();
+  const body = document.getElementById('tradeBody');
+  const rows = d.recent_trades || [];
+  if (!rows.length) { body.innerHTML = '<tr><td colspan="8" class="empty">Sin operaciones cerradas todavía.</td></tr>'; return; }
+  body.innerHTML = '';
+  rows.forEach(t => {
+    const tr = document.createElement('tr');
+    const cells = [t.symbol, t.entry_time, t.exit_time, t.entry_price, t.exit_price, t.pnl, t.pnl_pct, t.reason];
+    cells.forEach((c, i) => {
+      const td = document.createElement('td');
+      if (i >= 3 && i <= 6) td.className = 'num';
+      td.textContent = (i >= 3 && i <= 6 && c !== null && c !== undefined) ? fmt(c, 2) : (c ?? '');
+      tr.appendChild(td);
+    });
+    body.appendChild(tr);
+  });
+}
+
+async function load() {
+  try {
+    const res = await fetch('/api/investor/stats');
+    if (!res.ok) throw new Error(res.status);
+    renderStats(await res.json());
+  } catch (e) {
+    document.getElementById('kSource').textContent = 'Sin conexión';
+    document.getElementById('tradeBody').innerHTML =
+      '<tr><td colspan="8" class="empty">No hay conexión con el backend: no se muestran datos.</td></tr>';
+    drawChart();
+  }
+}
+
+initTheme();
+load();
+window.addEventListener('resize', drawChart);
+</script>
+</body>
+</html>

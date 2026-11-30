@@ -34,11 +34,11 @@ function Test-BotProcessRunning {
 Write-WatchdogLog "Supervisor iniciado (Once=$Once, Intervalo=${CheckIntervalSeconds}s)."
 
 while ($true) {
-    # 1. Verificar Panel Web (Puerto 8770)
+    # 1. Verificar Panel Web / PWA Fehu Control Center (Puerto 8770 en localhost + LAN Wi-Fi)
     if (-not (Test-BotProcessRunning -Pattern "main.py panel")) {
-        Write-WatchdogLog "Panel Multi-Broker no detectado. Iniciando en 127.0.0.1:8770..."
+        Write-WatchdogLog "Panel Multi-Broker / PWA Fehu no detectado. Iniciando en 0.0.0.0:8770..."
         Start-Process -FilePath $PythonExe `
-            -ArgumentList "main.py", "panel", "--host", "127.0.0.1", "--port", "8770" `
+            -ArgumentList "main.py", "panel", "--host", "0.0.0.0", "--port", "8770" `
             -WorkingDirectory $RepoDir `
             -WindowStyle Hidden
     }
