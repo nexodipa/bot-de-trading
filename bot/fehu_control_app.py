@@ -29,6 +29,7 @@ from bot.yfinance_engine import YFinanceDataEngine
 _CACHE_LOCK = threading.Lock()
 _OVERVIEW_BAL_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _RADAR_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_ALPHA_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 FEHU_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
   <rect width="192" height="192" rx="38" fill="#0b0f17"/>
@@ -415,7 +416,108 @@ def execute_fehu_action(cfg: BotConfig, payload: dict[str, Any]) -> dict[str, An
             "message": "Auditoría multimercado enviada a Telegram." if proc.returncode == 0 else f"Error ({proc.returncode})",
         }
 
+    if action == "simulate_cash_carry":
+        from bot.binance_yield_alpha import CashAndCarryEngine
+        cc = CashAndCarryEngine(cfg)
+        sym = str(payload.get("symbol") or "").strip().upper()
+        if not sym:
+            opps = cc.scan_opportunities()
+            sym = opps[0]["symbol"] if opps else "BTCUSDT"
+        res = cc.open_delta_neutral(sym, total_capital_usdt=float(payload.get("capital_usdt", 50.0)), dry_run=True)
+        with _CACHE_LOCK:
+            _ALPHA_CACHE["ts"] = 0.0
+        if res.get("ok"):
+            return {
+                "ok": True,
+                "action": action,
+                "result": res,
+                "message": f"Cobertura 1x simulada en {res['symbol']} ({res['effective_capital_apy_pct']}% APY neto est., BE {res['breakeven_days']}d).",
+            }
+        return {"ok": False, "action": action, "message": f"No se pudo abrir Cash-and-Carry: {res.get('reason')}"}
+
+    if action == "ibkr_sgov_sweep_preview":
+        from bot.ibkr_client import IBKRClient
+        ib_c = IBKRClient(cfg)
+        res = ib_c.sweep_idle_cash_to_treasury(dry_run=True)
+        msg = (
+            f"IBKR {res.get('etf')}: asignables ${res.get('allocated_usd')} ({res.get('qty')} uds @ ${res.get('price_ref')}, ~{res.get('est_apy_pct')}% USD)."
+            if res.get("ok")
+            else f"IBKR Treasury Sweep: {res.get('reason')}"
+        )
+        return {"ok": bool(res.get("ok")), "action": action, "result": res, "message": msg}
+
+    if action == "alpaca_sgov_sweep_preview":
+        from bot.alpaca_client import AlpacaCloudBroker
+        alp = AlpacaCloudBroker(cfg)
+        res = alp.sweep_cash_to_sgov(dry_run=True)
+        msg = (
+            f"Alpaca Cloud SGOV listo ({res.get('order_type')}, modo {res.get('mode')})."
+            if res.get("ok")
+            else f"Alpaca SGOV: {res.get('reason')}"
+        )
+        return {"ok": bool(res.get("ok")), "action": action, "result": res, "message": msg}
+
     return {"ok": False, "message": f"Acción desconocida: {action}"}
+
+
+def build_fehu_alpha_suite(cfg: BotConfig, force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    with _CACHE_LOCK:
+        if not force and _ALPHA_CACHE["data"] is not None and (now - float(_ALPHA_CACHE["ts"])) < 90.0:
+            return _ALPHA_CACHE["data"]
+
+    from bot.alpaca_client import AlpacaCloudBroker
+    from bot.binance_yield_alpha import CashAndCarryEngine, DualInvestmentScanner, StablecoinZeroFeeRouter
+    from bot.darwinex_tracker import CapitalScalingAuditor
+    from bot.ibkr_client import IBKRClient
+    from bot.institutional_oracles import InstitutionalOracleHub
+
+    oracle_hub = InstitutionalOracleHub(ttl_seconds=120.0)
+    oracle_snap = oracle_hub.snapshot(cfg.symbols_to_trade, force=force)
+    gate_ok, gate_scale, gate_reason = oracle_hub.evaluate_entry_gate("BTCUSDT", snap=oracle_snap)
+
+    cc_engine = CashAndCarryEngine(cfg)
+    carry_opps = cc_engine.scan_opportunities(cfg.symbols_to_trade)
+    carry_positions = cc_engine.list_positions()
+    stable_rails = StablecoinZeroFeeRouter.analyze_stablecoin_rails("BTC")
+    dual_yields = DualInvestmentScanner.scan_best_dual_yields(cfg)
+
+    ib_client = IBKRClient(cfg)
+    sgov_preview = ib_client.sweep_idle_cash_to_treasury(dry_run=True)
+    wheel_rows = ib_client.evaluate_wheel_candidates(["SPY", "QQQ", "AAPL", "NVDA"])
+    micro_futures = [
+        IBKRClient.build_micro_future_spec("MES"),
+        IBKRClient.build_micro_future_spec("MNQ"),
+        IBKRClient.build_micro_future_spec("MGC"),
+    ]
+
+    alpaca_status = AlpacaCloudBroker(cfg).get_account_status()
+    bal_pack = _fetch_cached_balances(cfg)
+    scaling = CapitalScalingAuditor(cfg).evaluate_readiness(current_equity_usd=float(bal_pack.get("total_usdt_est", 0.0)))
+
+    payload = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "entry_gate": {"allowed": gate_ok, "size_multiplier": gate_scale, "reason": gate_reason},
+        "oracles": oracle_snap,
+        "binance_alpha": {
+            "cash_and_carry": carry_opps,
+            "open_carry_positions": carry_positions,
+            "stablecoin_rails": stable_rails,
+            "dual_investment": dual_yields,
+        },
+        "ibkr_pro": {
+            "treasury_sweep": sgov_preview,
+            "wheel_options": wheel_rows,
+            "micro_futures": micro_futures,
+            "flex_configured": bool(cfg.ibkr_flex_token and cfg.ibkr_flex_query_id),
+        },
+        "alpaca_cloud": alpaca_status,
+        "scaling": scaling,
+    }
+    with _CACHE_LOCK:
+        _ALPHA_CACHE["ts"] = now
+        _ALPHA_CACHE["data"] = payload
+    return payload
 
 
 FEHU_APP_HTML = r"""<!DOCTYPE html>
@@ -611,6 +713,8 @@ FEHU_APP_HTML = r"""<!DOCTYPE html>
 
   <div class="tabs">
     <button class="tab active" onclick="switchTab('radar', this)">📡 Radar Multimercado (14 Activos)</button>
+    <button class="tab" onclick="switchTab('alpha', this)">🧠 Oráculos &amp; Arbitraje Cripto</button>
+    <button class="tab" onclick="switchTab('brokers', this)">🌎 Brokers Pro (IBKR · Alpaca · Darwinex)</button>
     <button class="tab" onclick="switchTab('wallet', this)">💼 Cartera &amp; Shadow Tracker</button>
     <button class="tab" onclick="switchTab('square', this)">🏛️ Binance Square Studio</button>
     <button class="tab" onclick="switchTab('logs', this)">📜 Eventos &amp; Logs en Vivo</button>
@@ -678,8 +782,80 @@ FEHU_APP_HTML = r"""<!DOCTYPE html>
         </table>
       </div>
       <div class="card">
-        <h2>Consola en Vivo (bot.log)</h2>
+        <h2><span>Consola en Vivo (bot.log)</span></h2>
         <pre class="logbox" id="logBox">Cargando registros…</pre>
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-alpha" class="panel">
+    <div class="grid-2">
+      <div class="card">
+        <h2><span>Oráculos Deribit (DVOL &amp; Options Skew) + Macro</span><span id="gatePill" class="tag bull">EVALUANDO</span></h2>
+        <table>
+          <tbody id="tblOracles"><tr><td style="color:var(--muted);">Consultando Deribit, Bybit, Hyperliquid y VIX…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>
+          <span>Binance Cash-and-Carry 1x (Delta-Neutral)</span>
+          <button onclick="runAction('simulate_cash_carry')" class="primary" style="padding:5px 10px;font-size:11px;">⚡ Simular Cobertura Top</button>
+        </h2>
+        <table>
+          <thead><tr><th>Par</th><th>Funding 8h</th><th>APY 1x Neto</th><th>Break-Even</th></tr></thead>
+          <tbody id="tblCarry"><tr><td colspan="4" style="color:var(--muted);">Calculando arbitraje Spot + Perp…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Ruteo 0% Comisión Maker (USDC / FDUSD) &amp; Paridad</h2>
+        <table>
+          <thead><tr><th>Ruta / Par</th><th>Spread (bps)</th><th>Fee Maker</th><th>Costo Total</th></tr></thead>
+          <tbody id="tblZeroFee"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Probabilidades Macro en Vivo (Polymarket) &amp; Coberturas</h2>
+        <table>
+          <thead><tr><th>Catalizador / Posición</th><th>Métrica</th></tr></thead>
+          <tbody id="tblPoly"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-brokers" class="panel">
+    <div class="grid-2">
+      <div class="card">
+        <h2>
+          <span>IBKR · Opciones 'The Wheel' (18-Delta) &amp; SGOV</span>
+          <button onclick="runAction('ibkr_sgov_sweep_preview')" class="primary" style="padding:5px 10px;font-size:11px;">🏦 Test Barrido SGOV</button>
+        </h2>
+        <table>
+          <thead><tr><th>Ticker</th><th>Spot</th><th>Estrategia</th><th>Strike 18Δ</th><th>Prima Anual Est.</th></tr></thead>
+          <tbody id="tblWheel"><tr><td colspan="5" style="color:var(--muted);">Evaluando volatilidad implícita…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>
+          <span>Alpaca Cloud ($0 Fee) &amp; Micro-Futuros CME (23h/5d)</span>
+          <button onclick="runAction('alpaca_sgov_sweep_preview')" style="padding:5px 10px;font-size:11px;">☁️ Test Alpaca SGOV</button>
+        </h2>
+        <table>
+          <tbody id="tblAlpacaFutures"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Escalado Institucional: Darwinex (VaR 95%) &amp; Binance Lead Trader</h2>
+        <table>
+          <tbody id="tblScaling"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Proyección de Comisiones de Éxito (Capital de Terceros)</h2>
+        <table>
+          <thead><tr><th>Vehículo / Nivel AUM</th><th>Ingreso Mensual Est.</th></tr></thead>
+          <tbody id="tblProjections"></tbody>
+        </table>
       </div>
     </div>
   </div>
@@ -791,6 +967,78 @@ async function loadRadar(force=false) {
   ).join('');
 }
 
+async function loadAlpha(force=false) {
+  try {
+    const r = await fetch('/api/fehu/alpha' + (force ? '?force=1' : ''));
+    const d = await r.json();
+    const orc = d.oracles || {};
+    const der = orc.deribit || {};
+    const mac = orc.macro || {};
+    const xbtc = (orc.funding || {}).cross_exchange_btc || {};
+    const gate = d.entry_gate || {};
+
+    const gp = document.getElementById('gatePill');
+    gp.textContent = gate.allowed ? `AUTORIZADO (${gate.size_multiplier}x)` : `BLOQUEADO`;
+    gp.className = 'tag ' + (gate.allowed ? 'bull' : 'bear');
+
+    document.getElementById('tblOracles').innerHTML = [
+      `<tr><td><b>Deribit BTC DVOL (30d IV)</b></td><td>${(der.btc_dvol||{}).dvol || 'n/d'} (${(der.btc_dvol||{}).regime || '—'})</td></tr>`,
+      `<tr><td><b>Deribit Options Skew (Put-Call)</b></td><td>${(der.btc_skew||{}).put_minus_call_iv_skew ?? '0'} pts · P/C OI: ${(der.btc_skew||{}).put_call_oi_ratio ?? '—'} (${(der.btc_skew||{}).stance || '—'})</td></tr>`,
+      `<tr><td><b>Funding BTC Multi-Exchange</b></td><td>Bin: ${xbtc.binance_apy ?? '—'}% · Byb: ${xbtc.bybit_apy ?? '—'}% · HL: ${xbtc.hyperliquid_apy ?? '—'}%</td></tr>`,
+      `<tr><td><b>Termómetro Macro Wall Street</b></td><td>VIX: ${mac.vix || '—'} · US10Y: ${mac.us10y_yield_pct || '—'}% · DXY: ${mac.dxy_index || '—'} (${mac.macro_regime || '—'})</td></tr>`
+    ].join('');
+
+    const ba = d.binance_alpha || {};
+    document.getElementById('tblCarry').innerHTML = (ba.cash_and_carry || []).slice(0, 6).map(c =>
+      `<tr><td><b>${c.symbol}</b></td><td>${c.funding_8h_pct}%</td><td><span class="tag ${c.actionable ? 'bull' : 'range'}">${c.effective_1x_capital_apy_pct}% APY</span></td><td>${c.breakeven_days !== null ? c.breakeven_days + ' días' : 'n/a'}</td></tr>`
+    ).join('') || '<tr><td colspan="4">Sin datos de perpetuos</td></tr>';
+
+    const sr = ba.stablecoin_rails || {};
+    document.getElementById('tblZeroFee').innerHTML = (sr.routes || []).map(rt =>
+      `<tr><td><b>${rt.symbol}</b></td><td>${rt.spread_bps}</td><td>${rt.maker_fee_bps} bps</td><td><b>${rt.effective_cost_bps} bps</b></td></tr>`
+    ).concat((sr.pegs || []).map(pg =>
+      `<tr><td>Paridad ${pg.pair}</td><td>Bid ${pg.bid}</td><td>Ask ${pg.ask}</td><td><span class="tag range">${pg.deviation_bps} bps</span></td></tr>`
+    )).join('') || '<tr><td colspan="4">Sin cotización</td></tr>';
+
+    const carryOpen = (ba.open_carry_positions || []).slice(0, 3).map(p =>
+      `<tr><td>Cobertura ${p.symbol} (${p.mode})</td><td>$${p.notional_usdt} · ${p.entry_apy_pct}% APY</td></tr>`
+    );
+    const polyRows = (mac.polymarket_catalysts || []).slice(0, 4).map(p =>
+      `<tr><td>${p.title}</td><td><b>${p.yes_prob_pct !== null ? p.yes_prob_pct + '% Sí' : 'Activo'}</b></td></tr>`
+    );
+    document.getElementById('tblPoly').innerHTML = carryOpen.concat(polyRows).join('') || '<tr><td colspan="2" style="color:var(--muted);">Sin catalizadores activos</td></tr>';
+
+    const ibp = d.ibkr_pro || {};
+    document.getElementById('tblWheel').innerHTML = (ibp.wheel_options || []).map(w =>
+      `<tr><td><b>${w.symbol}</b></td><td>$${w.spot}</td><td>${w.recommended_leg}</td><td>$${w.csp_strike_18d}</td><td><span class="tag bull">${w.annualized_premium_yield_pct}% Est.</span></td></tr>`
+    ).join('') || '<tr><td colspan="5">Sin datos de opciones</td></tr>';
+
+    const alp = d.alpaca_cloud || {};
+    const mfs = (ibp.micro_futures || []).map(f =>
+      `<tr><td><b>CME ${f.symbol} (${f.contract_month})</b></td><td>${f.description} · Mult $${f.point_multiplier_usd}/pt · Exento PDT (23h/5d)</td></tr>`
+    );
+    document.getElementById('tblAlpacaFutures').innerHTML = [
+      `<tr><td><b>Alpaca Markets Cloud</b></td><td>Modo: <b>${alp.mode || 'STANDBY'}</b> · $0 Comisión · Fraccionales desde $1 USD</td></tr>`,
+      `<tr><td><b>IBKR Ejecución &amp; Tesorería</b></td><td>IBAlgo Adaptive + Fraccionales · Reserva T-Bills (${(ibp.treasury_sweep||{}).etf || 'SGOV'} ~4.65% USD)</td></tr>`
+    ].concat(mfs).join('');
+
+    const sc = d.scaling || {};
+    const dw = sc.darwinex || {};
+    const bl = sc.binance_lead_trader || {};
+    document.getElementById('tblScaling').innerHTML = [
+      `<tr><td><b>Darwinex / DarwinIA (IBKR)</b></td><td>Avance: ${dw.experience_progress_pct || 0}% · VaR 95% Est: ${dw.est_monthly_var_95_pct}% (Mult DARWIN ${dw.darwin_risk_normalization_mult}x)</td></tr>`,
+      `<tr><td><b>Hito Darwinex</b></td><td style="color:var(--muted);">${dw.next_milestone || '—'}</td></tr>`,
+      `<tr><td><b>Binance Spot Lead Trader</b></td><td>Profit Share: ${bl.profit_sharing_pct || '10%-30%'} · ${bl.next_milestone || '—'}</td></tr>`
+    ].join('');
+
+    document.getElementById('tblProjections').innerHTML = (sc.fee_revenue_projections || []).map(p =>
+      `<tr><td>${p.tier}</td><td><b style="color:var(--gold);">+$${p.est_monthly_fee_usd}/mes</b></td></tr>`
+    ).join('');
+  } catch (e) {
+    console.warn('loadAlpha aviso:', e);
+  }
+}
+
 async function runAction(action) {
   showToast('Ejecutando: ' + action + '…');
   try {
@@ -804,14 +1052,14 @@ async function runAction(action) {
       document.getElementById('sqPreviewBox').value = d.preview + `\n\n[${d.chars || d.preview.length} caracteres]`;
     }
     showToast(d.message || (d.ok ? 'Acción completada.' : 'Aviso en ejecución.'));
-    await loadOverview();
+    await Promise.all([loadOverview(), loadAlpha(false)]);
   } catch (e) {
     showToast('Error de red al ejecutar acción: ' + e);
   }
 }
 
 async function refreshAll(force=false) {
-  await Promise.all([loadOverview(), loadRadar(force)]);
+  await Promise.all([loadOverview(), loadRadar(force), loadAlpha(force)]);
 }
 
 refreshAll(false);

@@ -149,6 +149,22 @@ class BotConfig:
     dca_cooldown_hours: int = 72
     dca_quote_usdt: float = 6.0
 
+    # Expansión Multi-Mercado Institucional (Oráculos, Cash-and-Carry, IBKR Pro, Alpaca Cloud)
+    oracle_guard_enabled: bool = False
+    cash_and_carry_min_apy_pct: float = 12.0
+    cash_and_carry_dry_run: bool = True
+    ibkr_fractional_enabled: bool = True
+    ibkr_use_adaptive_algo: bool = True
+    ibkr_treasury_sweep_etf: str = "SGOV"
+    ibkr_treasury_min_cash_usd: float = 100.0
+    ibkr_flex_token: str = ""
+    ibkr_flex_query_id: str = ""
+    alpaca_enabled: bool = False
+    alpaca_api_key: str = ""
+    alpaca_api_secret: str = ""
+    alpaca_paper: bool = True
+    alpaca_symbols: str = "SPY,QQQ,NVDA,AAPL,MSFT,SGOV"
+
     @property
     def symbols_to_trade(self) -> list[str]:
         return [s.strip().upper() for s in self.active_symbols.split(",") if s.strip()]
@@ -370,4 +386,28 @@ class BotConfig:
             dca_rsi_threshold=float(os.getenv("DCA_RSI_THRESHOLD", cls.dca_rsi_threshold)),
             dca_cooldown_hours=int(os.getenv("DCA_COOLDOWN_HOURS", cls.dca_cooldown_hours)),
             dca_quote_usdt=float(os.getenv("DCA_QUOTE_USDT", cls.dca_quote_usdt)),
+            oracle_guard_enabled=_as_bool(os.getenv("ORACLE_GUARD_ENABLED"), cls.oracle_guard_enabled),
+            cash_and_carry_min_apy_pct=float(
+                os.getenv("CASH_AND_CARRY_MIN_APY_PCT", cls.cash_and_carry_min_apy_pct)
+            ),
+            cash_and_carry_dry_run=_as_bool(
+                os.getenv("CASH_AND_CARRY_DRY_RUN"), cls.cash_and_carry_dry_run
+            ),
+            ibkr_fractional_enabled=_as_bool(
+                os.getenv("IBKR_FRACTIONAL_ENABLED"), cls.ibkr_fractional_enabled
+            ),
+            ibkr_use_adaptive_algo=_as_bool(
+                os.getenv("IBKR_USE_ADAPTIVE_ALGO"), cls.ibkr_use_adaptive_algo
+            ),
+            ibkr_treasury_sweep_etf=os.getenv("IBKR_TREASURY_SWEEP_ETF", cls.ibkr_treasury_sweep_etf),
+            ibkr_treasury_min_cash_usd=float(
+                os.getenv("IBKR_TREASURY_MIN_CASH_USD", cls.ibkr_treasury_min_cash_usd)
+            ),
+            ibkr_flex_token=os.getenv("IBKR_FLEX_TOKEN", ""),
+            ibkr_flex_query_id=os.getenv("IBKR_FLEX_QUERY_ID", ""),
+            alpaca_enabled=_as_bool(os.getenv("ALPACA_ENABLED"), cls.alpaca_enabled),
+            alpaca_api_key=os.getenv("ALPACA_API_KEY", ""),
+            alpaca_api_secret=os.getenv("ALPACA_API_SECRET", ""),
+            alpaca_paper=_as_bool(os.getenv("ALPACA_PAPER"), cls.alpaca_paper),
+            alpaca_symbols=os.getenv("ALPACA_SYMBOLS", cls.alpaca_symbols),
         )

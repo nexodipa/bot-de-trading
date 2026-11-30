@@ -159,6 +159,14 @@ class InstitutionalPortalHandler(AppDashboardHandler):
             self._send_json(build_fehu_radar(cfg, force=force))
             return
 
+        if path == "/api/fehu/alpha":
+            from bot.fehu_control_app import build_fehu_alpha_suite
+            cfg = getattr(self.server, "cfg", BotConfig.from_env())
+            qs = parse_qs(parsed.query)
+            force = bool(qs.get("force"))
+            self._send_json(build_fehu_alpha_suite(cfg, force=force))
+            return
+
         # 5. Investor APIs
         if path == "/api/investor/stats":
             self._handle_api_stats()

@@ -132,6 +132,24 @@ def run_daily_audit(send_telegram: bool = False) -> int:
         except Exception as exc:
             print(f"  ! {ticker}: Aviso consulta bursatil: {exc}")
 
+    # 4. Oráculos Institucionales (Deribit DVOL/Skew + Funding + Macro VIX)
+    oracle_line = "n/d"
+    carry_line = "n/d"
+    try:
+        from bot.institutional_oracles import InstitutionalOracleHub
+        snap = InstitutionalOracleHub().snapshot(cfg.symbols_to_trade)
+        dvol_v = ((snap.get("deribit") or {}).get("btc_dvol") or {}).get("dvol", 0.0)
+        skew_s = ((snap.get("deribit") or {}).get("btc_skew") or {}).get("stance", "n/d")
+        vix_v = (snap.get("macro") or {}).get("vix", 0.0)
+        oracle_line = f"DVOL {dvol_v} | Skew {skew_s} | VIX {vix_v}"
+        f_rows = (snap.get("funding") or {}).get("binance_usdm") or []
+        if f_rows:
+            top_f = f_rows[0]
+            carry_line = f"{top_f['symbol']} ({top_f['annualized_apy_pct']}% APY bruto)"
+        print(f"\n[6b] ORACULOS INSTITUCIONALES: {oracle_line} | Top Carry: {carry_line}")
+    except Exception as orc_err:
+        print(f"\n[6b] Aviso oraculos: {orc_err}")
+
     if send_telegram and cfg.telegram_enabled:
         c_bull = ", ".join(crypto_bullish) if crypto_bullish else "Ninguno (mercado defensivo)"
         e_bull = ", ".join(eq_bullish) if eq_bullish else "Ninguno (mercado defensivo)"
@@ -143,9 +161,11 @@ def run_daily_audit(send_telegram: bool = False) -> int:
             f"• <b>Errores registrados:</b> <code>{err_count}</code>\n"
             f"• <b>Cerrojo Global:</b> <code>{html.escape(cb_state)}</code>\n"
             f"• <b>Shadow Tracker:</b> <code>{st['open_count']}</code> abiertas | <code>{st['closed_count']}</code> cerradas (WR: <code>{wr_txt}</code>)\n\n"
-            "📈 <b>LECTURA MULTIMERCADO EN APERTURA</b>\n"
+            "📈 <b>LECTURA MULTIMERCADO &amp; ORÁCULOS</b>\n"
             f"• <b>Bitcoin (BTCUSDT):</b> <code>{html.escape(btc_line)}</code>\n"
             f"• <b>S&amp;P 500 (SPY):</b> <code>{html.escape(spy_line)}</code>\n"
+            f"• <b>Oráculos Derivados/Macro:</b> <code>{html.escape(oracle_line)}</code>\n"
+            f"• <b>Mejor Cash-and-Carry 1x:</b> <code>{html.escape(carry_line)}</code>\n"
             f"• <b>Cripto en Tendencia Alcista:</b> {html.escape(c_bull)}\n"
             f"• <b>Acciones en Tendencia Alcista:</b> {html.escape(e_bull)}"
         )

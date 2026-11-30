@@ -1235,6 +1235,22 @@ class LiveTrader:
                 "reason": whip_reason,
             }
 
+        # Compuerta de Oráculos Institucionales (Deribit DVOL/Skew + Funding Crowding + Macro VIX)
+        oracle_scale = 1.0
+        if getattr(self.cfg, "oracle_guard_enabled", False):
+            try:
+                from bot.institutional_oracles import InstitutionalOracleHub
+                orc_ok, oracle_scale, orc_reason = InstitutionalOracleHub().evaluate_entry_gate(self.cfg.symbol)
+                if not orc_ok:
+                    self.last_processed_close_time = now
+                    return {
+                        "time": now.isoformat(),
+                        "event": "risk_pause",
+                        "reason": orc_reason,
+                    }
+            except Exception as orc_exc:
+                logging.debug("Oráculo institucional omitido por excepción: %s", orc_exc)
+
         # Salvaguarda de circuit breaker global y cerrojo fiduciario (-6.4%)
         cb_allowed, cb_reason = self.risk.check_global_circuit_breaker(self._equity(close))
         if not cb_allowed:
@@ -1336,7 +1352,7 @@ class LiveTrader:
             fee_rate=self.cfg.fee_rate,
             vol_ratio=vol_ratio,
             atr_pct=(atr_value / entry_ref if entry_ref > 0 else None),
-        )
+        ) * oracle_scale
         quote_cap = min(self.cash, self.cfg.live_max_quote_per_trade)
         if quote_free > 0:
             quote_cap = min(quote_cap, quote_free)
