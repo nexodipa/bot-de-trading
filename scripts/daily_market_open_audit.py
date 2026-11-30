@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import argparse
+import html
 import json
 import os
 import sqlite3
@@ -16,15 +18,20 @@ from bot.config import BotConfig
 from bot.indicators import atr, rsi
 from bot.regime import classify_market
 from bot.shadow_tracker import ShadowTracker
+from bot.telemetry import TelegramNotifier
 from bot.yfinance_engine import YFinanceDataEngine
 
 
-def run_daily_audit() -> int:
+def run_daily_audit(send_telegram: bool = False) -> int:
     cfg = BotConfig.from_env()
     now_utc = datetime.now(timezone.utc)
     cutoff_24h = (now_utc - timedelta(hours=24)).isoformat()
 
     print(f"=== AUDITORIA DIARIA FEHU | {now_utc.strftime('%Y-%m-%d %H:%M:%S')} UTC ===")
+
+    err_count = 0
+    cb_state = "NORMAL"
+    st = {"open_count": 0, "closed_count": 0, "win_rate_pct": None, "profit_factor": None, "avg_net_pnl_pct": 0.0}
 
     # 1. Telemetría SQLite 24h y estado de cerrojos
     db_path = str(ROOT / cfg.event_db_path)
@@ -59,7 +66,8 @@ def run_daily_audit() -> int:
                 (cutoff_24h,),
             )
             errs = cur.fetchall()
-            print(f"\n[2] ERRORES EN ULTIMAS 24H ({len(errs)}):")
+            err_count = len(errs)
+            print(f"\n[2] ERRORES EN ULTIMAS 24H ({err_count}):")
             for eid, ets, emode, esym, eev, epay in errs:
                 print(f"  ! ID={eid} {ets} [{emode}/{esym}] {eev}: {str(epay)[:160]}")
 
@@ -67,6 +75,11 @@ def run_daily_audit() -> int:
             print("\n[3] ESTADO DE CERROJOS Y GOBIERNO:")
             for k, v in cur.fetchall():
                 print(f"  - {k}: {v[:180]}")
+                if k == "circuit_breaker:global":
+                    try:
+                        cb_state = str(json.loads(v).get("status", "NORMAL"))
+                    except Exception:
+                        pass
         finally:
             conn.close()
 
@@ -77,6 +90,8 @@ def run_daily_audit() -> int:
     # 2. Mercado Cripto Spot (Binance)
     print("\n[5] MERCADO CRIPTO SPOT (BINANCE - 4h):")
     b_data = BinanceDataClient(cfg)
+    crypto_bullish: list[str] = []
+    btc_line = "n/d"
     for sym in cfg.symbols_to_trade:
         try:
             df = b_data.get_klines(sym, "4h", 220)
@@ -87,12 +102,18 @@ def run_daily_audit() -> int:
             atr_pct = (atr14 / price) * 100.0 if price > 0 else 0.0
             reg = classify_market(closed, cfg)
             print(f"  - {sym:<9} Precio=${price:>10,.4f} | Regimen={reg.name:<14} | RSI14={rsi14:>5.1f} | ATR%={atr_pct:>4.2f}%")
+            if sym == "BTCUSDT":
+                btc_line = f"${price:,.2f} ({reg.name}, RSI {rsi14:.1f})"
+            if reg.name == "bullish_trend":
+                crypto_bullish.append(f"{sym} (${price:,.2f}, RSI {rsi14:.1f})")
         except Exception as exc:
             print(f"  ! {sym}: Error consultando klines: {exc}")
 
     # 3. Mercado Acciones / ETFs EE. UU. (yfinance / IBKR)
     print("\n[6] BOLSA EE. UU. / ETFs (YFINANCE / IBKR - 1h):")
     yf_eng = YFinanceDataEngine()
+    eq_bullish: list[str] = []
+    spy_line = "n/d"
     for ticker in cfg.ibkr_symbols_list:
         try:
             df_eq = yf_eng.get_klines(ticker, interval="1h", limit=120)
@@ -104,11 +125,38 @@ def run_daily_audit() -> int:
             rsi_eq = float(rsi(df_eq["close"].astype(float), 14).iloc[-1])
             reg_eq = classify_market(df_eq, cfg)
             print(f"  - {ticker:<6} Precio=${price_eq:>8.2f} | Regimen={reg_eq.name:<14} | RSI14={rsi_eq:>5.1f}")
+            if ticker == "SPY":
+                spy_line = f"${price_eq:,.2f} ({reg_eq.name}, RSI {rsi_eq:.1f})"
+            if reg_eq.name == "bullish_trend":
+                eq_bullish.append(f"{ticker} (${price_eq:,.2f}, RSI {rsi_eq:.1f})")
         except Exception as exc:
             print(f"  ! {ticker}: Aviso consulta bursatil: {exc}")
+
+    if send_telegram and cfg.telegram_enabled:
+        c_bull = ", ".join(crypto_bullish) if crypto_bullish else "Ninguno (mercado defensivo)"
+        e_bull = ", ".join(eq_bullish) if eq_bullish else "Ninguno (mercado defensivo)"
+        wr_txt = f"{st['win_rate_pct']:.1f}%" if st["win_rate_pct"] is not None else "n/d"
+        msg = (
+            "🔔 <b>APERTURA WALL STREET &amp; AUDITORÍA DIARIA — FEHU (ᚠ)</b>\n"
+            f"📅 <i>{now_utc.strftime('%d/%m/%Y %H:%M')} UTC</i>\n\n"
+            "🛡️ <b>SALUD DEL SISTEMA (24H)</b>\n"
+            f"• <b>Errores registrados:</b> <code>{err_count}</code>\n"
+            f"• <b>Cerrojo Global:</b> <code>{html.escape(cb_state)}</code>\n"
+            f"• <b>Shadow Tracker:</b> <code>{st['open_count']}</code> abiertas | <code>{st['closed_count']}</code> cerradas (WR: <code>{wr_txt}</code>)\n\n"
+            "📈 <b>LECTURA MULTIMERCADO EN APERTURA</b>\n"
+            f"• <b>Bitcoin (BTCUSDT):</b> <code>{html.escape(btc_line)}</code>\n"
+            f"• <b>S&amp;P 500 (SPY):</b> <code>{html.escape(spy_line)}</code>\n"
+            f"• <b>Cripto en Tendencia Alcista:</b> {html.escape(c_bull)}\n"
+            f"• <b>Acciones en Tendencia Alcista:</b> {html.escape(e_bull)}"
+        )
+        TelegramNotifier(cfg).send(msg, category="tearsheet")
+        print("\n[7] Resumen de apertura enviado a Telegram privado.")
 
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(run_daily_audit())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--send-telegram", action="store_true")
+    args = parser.parse_args()
+    raise SystemExit(run_daily_audit(send_telegram=args.send_telegram))

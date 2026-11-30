@@ -63,6 +63,11 @@ class EarnManager:
         """Llama un endpoint /sapi/v1 firmado."""
         return self.client._request_margin_api(method, path, signed=True, data=params)
 
+    def _free_balance(self, asset: str) -> float:
+        """Obtiene el saldo libre en Spot para un activo."""
+        bal = self.client.get_asset_balance(asset=asset.upper()) or {}
+        return _f(bal.get("free") if isinstance(bal, dict) else 0.0)
+
     # ------------------------------------------------------------------
     # Simple Earn Flexible
     # ------------------------------------------------------------------

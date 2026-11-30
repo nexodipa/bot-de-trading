@@ -53,8 +53,8 @@ class TestFinalFiduciaryShield(unittest.TestCase):
         telemetry = MagicMock()
         em = EarnManager(cfg, client, dry_run=False)
 
-        # Micro account ($7.50 USDT, 0 BNB): notifies once, NEVER drains USDT
-        em._free_balance = MagicMock(side_effect=lambda asset: 0.0 if asset == "BNB" else 7.50)
+        # Micro account ($7.50 USDT, 0 BNB) via real _free_balance -> client.get_asset_balance
+        client.get_asset_balance.side_effect = lambda asset: {"free": "0.0"} if asset == "BNB" else {"free": "7.50"}
         res_micro = em.ensure_bnb_fee_reserve(telemetry=telemetry)
         self.assertEqual(res_micro["action"], "low_bnb_notified")
         client.create_order.assert_not_called()
@@ -62,7 +62,7 @@ class TestFinalFiduciaryShield(unittest.TestCase):
 
         # Funded account ($50.0 USDT, 0 BNB): executes $5.50 BNB top-up
         client.create_order.return_value = {"executedQty": "0.0091"}
-        em._free_balance = MagicMock(side_effect=lambda asset: 0.0 if asset == "BNB" else 50.0)
+        client.get_asset_balance.side_effect = lambda asset: {"free": "0.0"} if asset == "BNB" else {"free": "50.0"}
         res_topup = em.ensure_bnb_fee_reserve(telemetry=telemetry)
         self.assertEqual(res_topup["action"], "auto_topup_executed")
         client.create_order.assert_called_once()
