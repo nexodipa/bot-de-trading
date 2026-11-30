@@ -2381,6 +2381,9 @@ def run_live_loop(
             first_trader = next(iter(traders.values()))
             loop_earn = build_earn_manager(cfg, first_trader.exec.client)
 
+        from bot.autonomous_equities import AutonomousEquitiesEngine
+        auto_equities = AutonomousEquitiesEngine(cfg)
+
         completed_cycles = 0
 
         while not stop_event.is_set():
@@ -2451,6 +2454,12 @@ def run_live_loop(
 
             if loop_earn is not None:
                 _run_earn_sweep(cfg, telemetry, earn=loop_earn)
+
+            # Ejecución autónoma en Bolsa de EE. UU. (Alpaca Cloud + IBKR + SGOV Sweep en horario NYSE)
+            try:
+                auto_equities.run_cycle(telemetry=telemetry)
+            except Exception as eq_exc:
+                logging.warning("Aviso en ciclo autónomo bursátil: %s", eq_exc)
 
             # Retención diaria de eventos 'hold' antiguos (>14 días) en SQLite
             try:
@@ -2978,11 +2987,18 @@ def _ibkr_step(client, base_cfg: BotConfig, symbol: str, strategy, risk, last_cl
     )
     quote_cap = min(cash, base_cfg.live_max_quote_per_trade)
     qty = min(qty, quote_cap / entry_ref)
-    qty = int(qty)  # acciones enteras
-    if qty < 1:
-        last_close[symbol] = close_time
-        return {"time": now_iso, "event": "hold", "reason": "qty_below_one_share",
-                "cash": cash, "entry_ref": entry_ref}
+    if getattr(base_cfg, "ibkr_fractional_enabled", True):
+        qty = round(qty, 4)
+        if qty * entry_ref < 5.0:
+            last_close[symbol] = close_time
+            return {"time": now_iso, "event": "hold", "reason": "notional_below_5_usd",
+                    "cash": cash, "entry_ref": entry_ref}
+    else:
+        qty = int(qty)
+        if qty < 1:
+            last_close[symbol] = close_time
+            return {"time": now_iso, "event": "hold", "reason": "qty_below_one_share",
+                    "cash": cash, "entry_ref": entry_ref}
 
     order = client.buy_bracket(symbol, qty, entry_ref, take, stop)
     risk.register_entry(close_time)

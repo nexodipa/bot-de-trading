@@ -167,6 +167,19 @@ class InstitutionalPortalHandler(AppDashboardHandler):
             self._send_json(build_fehu_alpha_suite(cfg, force=force))
             return
 
+        if path == "/api/fehu/credentials":
+            from bot.credentials_manager import inspect_credentials_status, is_strict_loopback
+            from bot.fehu_control_app import is_authorized_local_or_lan
+            client_ip = self.client_address[0] if self.client_address else ""
+            if not is_authorized_local_or_lan(client_ip):
+                self._send_json({"ok": False, "message": "No autorizado."}, status=403)
+                return
+            env_p = getattr(self.server, "env_path", None)
+            data = inspect_credentials_status(env_path=env_p)
+            data["can_edit_secrets"] = is_strict_loopback(client_ip)
+            self._send_json(data)
+            return
+
         # 5. Investor APIs
         if path == "/api/investor/stats":
             self._handle_api_stats()
@@ -253,6 +266,42 @@ class InstitutionalPortalHandler(AppDashboardHandler):
         if path == "/api/evolution/train-step":
             from bot.auto_evolution import get_evolution_engine
             self._send_json(get_evolution_engine().step_evolution())
+            return
+
+        if path == "/api/fehu/credentials":
+            from bot.credentials_manager import (
+                inspect_credentials_status,
+                is_strict_loopback,
+                update_env_credentials,
+                verify_live_connections,
+            )
+            from bot.fehu_control_app import _ALPHA_CACHE
+            client_ip = self.client_address[0] if self.client_address else ""
+            if not is_strict_loopback(client_ip):
+                self._send_json(
+                    {"ok": False, "message": "Por seguridad, las llaves solo pueden guardarse desde esta PC (127.0.0.1)."},
+                    status=403,
+                )
+                return
+            content_len = int(self.headers.get("Content-Length", "0") or "0")
+            raw_body = self.rfile.read(min(content_len, 65536)) if content_len > 0 else b"{}"
+            try:
+                payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            except Exception:
+                payload = {}
+
+            env_p = getattr(self.server, "env_path", None)
+            if payload.get("verify_only"):
+                ver = verify_live_connections(env_path=env_p)
+                self._send_json({**ver, "message": "Verificación de conectividad completada."})
+                return
+
+            res = update_env_credentials(payload.get("updates") or {}, env_path=env_p)
+            if env_p is None:
+                self.server.cfg = BotConfig.from_env()  # type: ignore[attr-defined]
+            _ALPHA_CACHE["ts"] = 0.0
+            ver = verify_live_connections(env_path=env_p)
+            self._send_json({**res, "verification": ver.get("checks"), "status": inspect_credentials_status(env_path=env_p)})
             return
 
         if path == "/api/fehu/action":

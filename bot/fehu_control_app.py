@@ -715,6 +715,7 @@ FEHU_APP_HTML = r"""<!DOCTYPE html>
     <button class="tab active" onclick="switchTab('radar', this)">📡 Radar Multimercado (14 Activos)</button>
     <button class="tab" onclick="switchTab('alpha', this)">🧠 Oráculos &amp; Arbitraje Cripto</button>
     <button class="tab" onclick="switchTab('brokers', this)">🌎 Brokers Pro (IBKR · Alpaca · Darwinex)</button>
+    <button class="tab" onclick="switchTab('keys', this)">🔐 Llaves &amp; Autonomía</button>
     <button class="tab" onclick="switchTab('wallet', this)">💼 Cartera &amp; Shadow Tracker</button>
     <button class="tab" onclick="switchTab('square', this)">🏛️ Binance Square Studio</button>
     <button class="tab" onclick="switchTab('logs', this)">📜 Eventos &amp; Logs en Vivo</button>
@@ -856,6 +857,64 @@ FEHU_APP_HTML = r"""<!DOCTYPE html>
           <thead><tr><th>Vehículo / Nivel AUM</th><th>Ingreso Mensual Est.</th></tr></thead>
           <tbody id="tblProjections"></tbody>
         </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-keys" class="panel">
+    <div class="grid-2">
+      <div class="card">
+        <h2>
+          <span>Estado de Rieles Autónomos (Sin exponer secretos)</span>
+          <button onclick="verifyConnectionsNow()" style="padding:5px 10px;font-size:11px;">🔌 Probar Conexiones</button>
+        </h2>
+        <table>
+          <thead><tr><th>Plataforma / Motor</th><th>Estado</th><th>Modo Autónomo</th></tr></thead>
+          <tbody id="tblRails"><tr><td colspan="3" style="color:var(--muted);">Verificando rieles…</td></tr></tbody>
+        </table>
+        <div id="verifyOutput" style="margin-top:10px;font-size:12px;color:var(--muted);"></div>
+      </div>
+
+      <div class="card">
+        <h2>Conectar Llaves Faltantes Directo a .env (Solo 127.0.0.1)</h2>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.5;">
+          Tus llaves de <b>Binance, Square, Telegram y Oráculos Deribit</b> ya están activas. Aquí puedes conectar <b>Alpaca Markets</b> (<a href="https://app.alpaca.markets/signup" target="_blank" style="color:var(--gold);">obtener llaves gratis Paper/Live ↗</a>) e <b>IBKR</b> sin pegarlas en ningún chat: se guardan cifradas en tu <code>.env</code> local y el bot empieza a operar Bolsa EE. UU. solo.
+        </div>
+        <div style="display:grid;gap:9px;font-size:13px;">
+          <label><b>Alpaca Markets API Key:</b>
+            <input id="inpAlpKey" type="password" autocomplete="off" placeholder="PK... o AK... (dejar vacío para conservar actual)" style="width:100%;margin-top:4px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:#070a10;color:var(--txt);">
+          </label>
+          <label><b>Alpaca Markets Secret Key:</b>
+            <input id="inpAlpSec" type="password" autocomplete="off" placeholder="Secret Key oculta (dejar vacío para conservar actual)" style="width:100%;margin-top:4px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:#070a10;color:var(--txt);">
+          </label>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+            <label style="display:flex;align-items:center;gap:6px;"><input id="chkAlpEnabled" type="checkbox" checked> Activar Alpaca Autónomo</label>
+            <label style="display:flex;align-items:center;gap:6px;"><input id="chkAlpPaper" type="checkbox" checked> Modo Paper Trading (desmarca para Dinero Real)</label>
+          </div>
+          <hr style="border:none;border-top:1px solid var(--border);width:100%;margin:4px 0;">
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+            <label style="display:flex;align-items:center;gap:6px;"><input id="chkIbkrEnabled" type="checkbox"> Activar IBKR (TWS/Gateway)</label>
+            <label>Puerto:
+              <select id="selIbkrPort" style="padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:#070a10;color:var(--txt);">
+                <option value="4002">4002 (Gateway Paper)</option>
+                <option value="7497">7497 (TWS Paper)</option>
+                <option value="4001">4001 (Gateway Real)</option>
+                <option value="7496">7496 (TWS Real)</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label><b>IBKR Flex Token (Opcional):</b>
+              <input id="inpFlexTok" type="password" autocomplete="off" placeholder="Token HTTPS sin TWS" style="width:100%;margin-top:4px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:#070a10;color:var(--txt);">
+            </label>
+            <label><b>IBKR Flex Query ID:</b>
+              <input id="inpFlexQid" type="text" autocomplete="off" placeholder="Ej. 948123" style="width:100%;margin-top:4px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:#070a10;color:var(--txt);">
+            </label>
+          </div>
+          <div class="btn-group" style="margin-top:6px;">
+            <button id="btnSaveCreds" onclick="saveCredentialsLocal()" class="success">💾 Guardar en .env y Activar Autonomía</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1058,8 +1117,70 @@ async function runAction(action) {
   }
 }
 
+async function loadCredentials() {
+  try {
+    const r = await fetch('/api/fehu/credentials');
+    if (!r.ok) return;
+    const d = await r.json();
+    document.getElementById('tblRails').innerHTML = (d.rails || []).map(x =>
+      `<tr><td><b>${x.name}</b></td><td><span class="tag ${x.ready ? 'bull' : 'range'}">${x.ready ? 'CONECTADO' : 'PENDIENTE'}</span></td><td style="color:var(--muted);">${x.autonomous_mode}</td></tr>`
+    ).join('');
+    const f = d.flags || {};
+    document.getElementById('chkAlpEnabled').checked = Boolean(f.alpaca_enabled || !f.alpaca_keys_configured);
+    document.getElementById('chkAlpPaper').checked = f.alpaca_paper !== false;
+    document.getElementById('chkIbkrEnabled').checked = Boolean(f.ibkr_enabled);
+    if (f.ibkr_port) document.getElementById('selIbkrPort').value = String(f.ibkr_port);
+    document.getElementById('btnSaveCreds').disabled = !d.can_edit_secrets;
+  } catch (e) {
+    console.warn('loadCredentials aviso:', e);
+  }
+}
+
+async function saveCredentialsLocal() {
+  showToast('Guardando llaves en .env local y verificando…');
+  const updates = {
+    ALPACA_ENABLED: document.getElementById('chkAlpEnabled').checked ? 'true' : 'false',
+    ALPACA_PAPER: document.getElementById('chkAlpPaper').checked ? 'true' : 'false',
+    ALPACA_API_KEY: document.getElementById('inpAlpKey').value.trim(),
+    ALPACA_API_SECRET: document.getElementById('inpAlpSec').value.trim(),
+    IBKR_ENABLED: document.getElementById('chkIbkrEnabled').checked ? 'true' : 'false',
+    IBKR_PORT: document.getElementById('selIbkrPort').value,
+    IBKR_FLEX_TOKEN: document.getElementById('inpFlexTok').value.trim(),
+    IBKR_FLEX_QUERY_ID: document.getElementById('inpFlexQid').value.trim(),
+  };
+  const r = await fetch('/api/fehu/credentials', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({updates})
+  });
+  const d = await r.json();
+  document.getElementById('inpAlpKey').value = '';
+  document.getElementById('inpAlpSec').value = '';
+  document.getElementById('inpFlexTok').value = '';
+  showToast(d.message || 'Guardado.');
+  if (d.verification) {
+    document.getElementById('verifyOutput').textContent = 'Resultado prueba en vivo: ' + JSON.stringify(d.verification);
+  }
+  await Promise.all([loadCredentials(), loadAlpha(true)]);
+}
+
+async function verifyConnectionsNow() {
+  showToast('Probando conectividad en vivo…');
+  const r = await fetch('/api/fehu/credentials', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({verify_only: true})
+  });
+  const d = await r.json();
+  if (d.checks) {
+    document.getElementById('verifyOutput').textContent = 'Prueba en vivo: ' + JSON.stringify(d.checks);
+  }
+  showToast(d.message || 'Conectividad verificada.');
+  await loadCredentials();
+}
+
 async function refreshAll(force=false) {
-  await Promise.all([loadOverview(), loadRadar(force), loadAlpha(force)]);
+  await Promise.all([loadOverview(), loadRadar(force), loadAlpha(force), loadCredentials()]);
 }
 
 refreshAll(false);
