@@ -281,6 +281,54 @@ class TestMultiVenueExpansion(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    @patch("bot.binance_yield_alpha.requests.get")
+    def test_nfp_ism_macro_windows_us10y_trim_and_depeg_exclusion(self, mock_get) -> None:
+        from bot.risk import validate_whipsaw_and_macro_guard
+
+        df = _daily_df(25, base=100.0)
+        # Expand last candle range > 1.6x ATR14 without bilateral wick
+        df.loc[df.index[-1], "open"] = 100.0
+        df.loc[df.index[-1], "low"] = 99.8
+        df.loc[df.index[-1], "high"] = 109.5
+        df.loc[df.index[-1], "close"] = 109.4
+
+        # Friday Dec 4, 2026 13:35 UTC (08:35 AM ET - NFP release)
+        ok_nfp, r_nfp = validate_whipsaw_and_macro_guard(df, now_utc=datetime(2026, 12, 4, 13, 35, tzinfo=timezone.utc))
+        self.assertFalse(ok_nfp)
+        self.assertEqual(r_nfp, "nfp_cpi_macro_shock_window")
+
+        # Thursday Dec 3, 2026 15:05 UTC (10:05 AM ET - ISM Services release)
+        ok_ism, r_ism = validate_whipsaw_and_macro_guard(df, now_utc=datetime(2026, 12, 3, 15, 5, tzinfo=timezone.utc))
+        self.assertFalse(ok_ism)
+        self.assertEqual(r_ism, "ism_macro_shock_window")
+
+        # US10Y >= 5.0% trims size to 0.85x
+        hub = InstitutionalOracleHub()
+        snap_10y = {
+            "deribit": {"btc_dvol": {"dvol": 47.6}, "btc_skew": {"put_minus_call_iv_skew": 0.0}},
+            "macro": {"vix": 19.1, "us10y_yield_pct": 5.06},
+            "funding": {"binance_usdm": [{"symbol": "BTCUSDT", "annualized_apy_pct": 10.9}]},
+        }
+        ok_g, scale_g, reason_g = hub.evaluate_entry_gate("BTCUSDT", snap=snap_10y)
+        self.assertTrue(ok_g)
+        self.assertAlmostEqual(scale_g, 0.85)
+        self.assertIn("hawkish_us10y_trim", reason_g)
+
+        # FDUSD at 0.9951 (-48.5 bps) is flagged DEPEG_CAUTION and skipped in favor of BTCUSDC
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = [
+            {"symbol": "USDCUSDT", "bidPrice": "1.0001", "askPrice": "1.0002"},
+            {"symbol": "FDUSDUSDT", "bidPrice": "0.9951", "askPrice": "0.9952"},
+            {"symbol": "BTCUSDT", "bidPrice": "60000.0", "askPrice": "60001.0"},
+            {"symbol": "BTCUSDC", "bidPrice": "60000.0", "askPrice": "60001.5"},
+            {"symbol": "BTCFDUSD", "bidPrice": "60290.0", "askPrice": "60291.0"},
+        ]
+        mock_get.return_value = mock_resp
+        rails = StablecoinZeroFeeRouter.analyze_stablecoin_rails("BTC")
+        self.assertEqual(rails["best_execution_pair"], "BTCUSDC")
+        fdusd_peg = next(p for p in rails["pegs"] if p["pair"] == "FDUSDUSDT")
+        self.assertEqual(fdusd_peg["signal"], "DEPEG_CAUTION")
+
 
 if __name__ == "__main__":
     unittest.main()

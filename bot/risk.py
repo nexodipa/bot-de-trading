@@ -254,9 +254,15 @@ def validate_whipsaw_and_macro_guard(
     if now_utc is not None:
         dt_utc = now_utc.astimezone(timezone.utc) if now_utc.tzinfo else now_utc
         minute_of_day = dt_utc.hour * 60 + dt_utc.minute
-        # Ventana FOMC miércoles 18:50-19:40 UTC con volatilidad expandida
-        if dt_utc.weekday() == 2 and (18 * 60 + 50) <= minute_of_day <= (19 * 60 + 40) and rng > 1.6 * atr14:
+        # 1. Ventana FOMC martes/miércoles 18:50-19:45 UTC con volatilidad expandida
+        if dt_utc.weekday() in {1, 2} and (18 * 60 + 50) <= minute_of_day <= (19 * 60 + 45) and rng > 1.6 * atr14:
             return False, "fomc_macro_volatility_window"
+        # 2. Ventana NFP / CPI / PCE (08:30 AM ET -> 13:25-13:55 UTC, mar-vie)
+        if dt_utc.weekday() in {1, 2, 3, 4} and (13 * 60 + 25) <= minute_of_day <= (13 * 60 + 55) and rng > 1.55 * atr14:
+            return False, "nfp_cpi_macro_shock_window"
+        # 3. Ventana ISM Manufacturing / ISM Services / JOLTS (10:00 AM ET -> 14:55-15:20 UTC, lun-vie)
+        if dt_utc.weekday() in {0, 1, 2, 3, 4} and (14 * 60 + 55) <= minute_of_day <= (15 * 60 + 20) and rng > 1.6 * atr14:
+            return False, "ism_macro_shock_window"
 
     return True, "ok"
 

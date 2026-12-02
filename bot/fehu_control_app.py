@@ -91,20 +91,26 @@ def _fetch_cached_balances(cfg: BotConfig) -> dict[str, Any]:
 
     try:
         exec_c = BinanceExecutionClient(cfg)
-        b_data = BinanceDataClient(cfg)
-        for asset in ["USDT", "BNB", "BTC", "ETH", "SOL"]:
-            free_v, locked_v = exec_c.get_asset_balance_values(asset)
+        raw_tickers = exec_c.client.get_all_tickers() or []
+        px_map = {str(t.get("symbol")): float(t.get("price", 0.0) or 0.0) for t in raw_tickers if isinstance(t, dict) and t.get("symbol")}
+        acct = exec_c.client.get_account() or {}
+
+        for row in acct.get("balances", []):
+            asset = str(row.get("asset") or "").upper()
+            if not asset or asset.startswith("LD"):
+                continue  # Omitir recibos espejo LD* de Simple Earn para no duplicar contabilidad
+            free_v = float(row.get("free", 0.0) or 0.0)
+            locked_v = float(row.get("locked", 0.0) or 0.0)
             total_v = free_v + locked_v
-            usd_val = total_v
-            if asset != "USDT" and total_v > 0:
-                try:
-                    df_p = b_data.get_klines(f"{asset}USDT", "15m", 2)
-                    px = float(df_p["close"].iloc[-1]) if df_p is not None and not df_p.empty else 0.0
-                    usd_val = total_v * px
-                except Exception:
-                    usd_val = 0.0
+            if total_v <= 0 and asset not in {"USDT", "BNB"}:
+                continue
+            if asset in {"USDT", "USDC", "FDUSD"}:
+                usd_val = total_v * (px_map.get(f"{asset}USDT", 1.0) if asset != "USDT" else 1.0)
+            else:
+                px = px_map.get(f"{asset}USDT", 0.0)
+                usd_val = total_v * px
             total_usdt_est += usd_val
-            if total_v > 0 or asset in {"USDT", "BNB"}:
+            if usd_val >= 0.01 or asset in {"USDT", "BNB"}:
                 balances.append(
                     {
                         "asset": asset,
@@ -113,17 +119,26 @@ def _fetch_cached_balances(cfg: BotConfig) -> dict[str, Any]:
                         "usd_est": round(usd_val, 2),
                     }
                 )
+        balances.sort(key=lambda x: (x["asset"] != "USDT", -x["usd_est"]))
 
         em = build_earn_manager(cfg, exec_c.client)
         if em is not None:
-            pos_list = em.flexible_positions("USDT")
-            if pos_list:
-                p0 = pos_list[0]
-                earn_amt = float(p0.get("totalAmount", 0.0) or 0.0)
-                apr = float(p0.get("latestAnnualPercentageRate", 0.0) or 0.0) * 100.0
-                earn_info["usdt_flexible"] = round(earn_amt, 4)
-                earn_info["apr_pct"] = round(apr, 2)
-                total_usdt_est += earn_amt
+            pos_list = em.flexible_positions()
+            earn_total_usd = 0.0
+            for p in pos_list:
+                e_asset = str(p.get("asset") or "").upper()
+                e_amt = float(p.get("totalAmount", 0.0) or 0.0)
+                e_px = 1.0 if e_asset == "USDT" else px_map.get(f"{e_asset}USDT", 0.0)
+                e_usd = e_amt * e_px
+                earn_total_usd += e_usd
+                if e_asset == "USDT":
+                    base_apr = float(p.get("latestAnnualPercentageRate", 0.0) or 0.0) * 100.0
+                    tier_map = p.get("tierAnnualPercentageRate") or {}
+                    tier_bonus = max((float(v or 0.0) * 100.0 for v in tier_map.values()), default=0.0) if isinstance(tier_map, dict) else 0.0
+                    earn_info["usdt_flexible"] = round(e_amt, 4)
+                    earn_info["apr_pct"] = round(base_apr + tier_bonus, 2)
+            earn_info["total_earn_usd"] = round(earn_total_usd, 2)
+            total_usdt_est += earn_total_usd
     except Exception as exc:
         earn_info["error"] = str(exc)
 
@@ -152,8 +167,11 @@ def build_fehu_overview(cfg: BotConfig) -> dict[str, Any]:
             conn = sqlite3.connect(db_path, timeout=5.0)
             try:
                 cur = conn.cursor()
-                cur.execute("SELECT key, value_json FROM bot_state WHERE key IN ('admin:trading_paused', 'circuit_breaker:global', 'binance_square:rate_limit', 'lease:runtime:live-loop')")
-                for k, v in cur.fetchall():
+                cur.execute(
+                    "SELECT key, updated_ts, value_json FROM bot_state "
+                    "WHERE key IN ('admin:trading_paused', 'circuit_breaker:global', 'binance_square:rate_limit', 'lease:runtime:live-loop', 'runtime:live-loop')"
+                )
+                for k, up_ts, v in cur.fetchall():
                     if not v:
                         continue
                     data = json.loads(v)
@@ -172,9 +190,19 @@ def build_fehu_overview(cfg: BotConfig) -> dict[str, Any]:
                         square_state["last_post_ts"] = float(data.get("last_post_ts", 0.0))
                         square_state["hourly_count"] = len(h_ts)
                         square_state["restricted"] = float(data.get("restriction_until_ts", 0.0)) > now_t
-                    elif k == "lease:runtime:live-loop":
+                    elif k in {"lease:runtime:live-loop", "runtime:live-loop"}:
                         exp = float(data.get("expires_at", 0.0) or 0.0)
-                        lease_alive = exp > time.time()
+                        if exp > time.time():
+                            lease_alive = True
+                        elif up_ts:
+                            try:
+                                dt_u = datetime.fromisoformat(str(up_ts).replace("Z", "+00:00"))
+                                if dt_u.tzinfo is None:
+                                    dt_u = dt_u.replace(tzinfo=timezone.utc)
+                                if (datetime.now(timezone.utc) - dt_u).total_seconds() < 900.0:
+                                    lease_alive = True
+                            except Exception:
+                                pass
 
                 cur.execute(
                     "SELECT payload_json, ts FROM events WHERE mode='binance_square' AND event='binance_square_published' ORDER BY id DESC LIMIT 1"

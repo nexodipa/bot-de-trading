@@ -424,9 +424,14 @@ class InstitutionalOracleHub:
 
         scale = 1.0
         reasons: list[str] = []
+        us10y = _sf((data.get("macro") or {}).get("us10y_yield_pct"))
         if skew >= 6.5 or sym_apy >= 35.0 or vix >= 26.0:
             scale = 0.75
             reasons.append("defensive_trim_skew_or_funding")
+        elif us10y >= 5.00:
+            # Rendimiento del Tesoro 10Y >= 5.0% presiona activos de riesgo (Fed hawkish)
+            scale = 0.85
+            reasons.append(f"hawkish_us10y_trim:{us10y:.2f}%")
         elif sym_apy <= -5.0 and (0 < dvol <= 62.0):
             scale = 1.10
             reasons.append("short_squeeze_negative_funding_boost")

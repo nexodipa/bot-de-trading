@@ -257,6 +257,7 @@ class StablecoinZeroFeeRouter:
             return {"ok": False, "reason": str(exc), "pegs": [], "best_execution_pair": f"{base}USDT"}
 
         pegs: list[dict[str, Any]] = []
+        depegged_quotes: set[str] = set()
         for stable_sym in ("USDCUSDT", "FDUSDUSDT"):
             b = books.get(stable_sym)
             if not b:
@@ -266,7 +267,10 @@ class StablecoinZeroFeeRouter:
             mid = (bid + ask) / 2.0 if (bid > 0 and ask > 0) else 0.0
             depeg_bps = round((mid - 1.0) * 10000.0, 2) if mid > 0 else 0.0
             arb_signal = "PARITY_NORMAL"
-            if mid > 0 and ask <= 0.9986:
+            if abs(depeg_bps) >= 35.0:
+                arb_signal = "DEPEG_CAUTION"
+                depegged_quotes.add(stable_sym.replace("USDT", ""))
+            elif mid > 0 and ask <= 0.9986:
                 arb_signal = "BUY_DISCOUNT_PEG"
             elif bid >= 1.0014:
                 arb_signal = "SELL_PREMIUM_PEG"
@@ -285,6 +289,9 @@ class StablecoinZeroFeeRouter:
         fee_schedule_bps = {f"{base}USDT": 7.5, f"{base}USDC": 0.0, f"{base}FDUSD": 0.0}
         route_scores: list[dict[str, Any]] = []
         for cand, maker_bps in fee_schedule_bps.items():
+            quote_ccy = cand.replace(base, "")
+            if quote_ccy in depegged_quotes:
+                continue
             b = books.get(cand)
             if not b:
                 continue
