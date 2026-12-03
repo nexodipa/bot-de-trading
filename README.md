@@ -1,54 +1,35 @@
-# ARCAFID QUANTITATIVE ASSET MANAGEMENT · React Quantitative Syndicate & Alpha Engine
+# ArcaFid | Laboratorio de simulación cuantitativa
 
-[![React 18](https://img.shields.io/badge/React-18.3-blue.svg)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.6-blue.svg)](https://www.typescriptlang.org/)
-[![Vite](https://img.shields.io/badge/Vite-6.0-purple.svg)](https://vitejs.dev/)
-[![Tailwind CSS](https://img.shields.io/badge/TailwindCSS-4.0-38bdf8.svg)](https://tailwindcss.com/)
-[![License: Institutional](https://img.shields.io/badge/license-Institutional-navy.svg)](#licencia)
+Prototipo web de portafolio para explorar cómo se presentan el rendimiento, el riesgo y las decisiones de una estrategia cuantitativa. Está pensado para mostrar la interfaz y el flujo de simulación, no para captar fondos, gestionar capital ni recomendar inversiones.
 
-Plataforma de gestión de activos cuantitativos de grado institucional y sindicato algorítmico autónomo **ArcaFid Quantitative**, reescrita integralmente como aplicación **React (Vite + TypeScript + Tailwind CSS)**. Diseñada para la ejecución sistemática de estrategias multiactivo híbridas (Criptoactivos líderes en Binance y Acciones en Interactive Brokers), supervisión fiduciaria con cerrojo de drawdown de -6.4%, optimización auto-evolutiva RL, y un portal web con conmutador dual Terminal Oscuro / Institucional Claro.
+**Qué mirar primero:** compara la curva de rendimiento con su referencia, revisa la caída desde máximos y cambia los supuestos del simulador para ver cómo cambia la proyección. Una proyección no es una rentabilidad observada ni una garantía.
 
----
+## Qué puedes explorar
 
-## Características Principales
+- Un panel de cartera con visualizaciones de rendimiento y drawdown.
+- Simuladores de retorno y libro de órdenes.
+- Un panel operativo que ilustra señales, ajustes de pesos y un historial de eventos.
+- Vistas de portafolio y exportación de informes de ejemplo.
 
-1. **Portal Inversor Institucional**:
-   - Curva de Equity interactiva con canvas de alta precisión y comparación frente al benchmark SPY.
-   - Histograma de Drawdown con línea de advertencia fiduciaria de -6.4%.
-   - Conmutador multi-divisa (USD $, EUR €, GBP £, BTC ₿) con recálculo dinámico en tiempo real.
-   - Simulador cuantitativo de ROI con interés compuesto vs distribución mensual de dividendos.
-   - Conciliación de depósitos fiduciarios no-custodiales (USDT TRC20, ERC20, Polygon) con verificación on-chain (TXID).
-   - Exportación de informes de auditoría en formatos PDF/Certificado, CSV (Libro Mayor) y JSON.
+El punto de partida usa estados y posiciones de ejemplo. Las pantallas de brokers, órdenes, depósitos y límites de riesgo forman parte del prototipo; no demuestran ejecución en vivo, custodia ni controles operativos validados. No uses fondos, direcciones de pago ni credenciales reales.
 
-2. **Centro de Mando & Control Operativo (Workstation)**:
-   - Panel de control del motor algorítmico con botón de parada de emergencia / trading en vivo.
-   - Escáner multidimensional de señales con indicadores técnicos en tiempo real (RSI, ATR, Volumen Z-score).
-   - Inmunidad de Auto-Tuning con umbrales acotados (Clamped $\le 0.55$) para prevenir sobreoptimización.
-   - Registro de telemetría y auditoría en lenguaje natural fiduciario (sin jerga críptica).
+## Ejecutar la interfaz en local
 
-3. **Motor Auto-Evolutivo RL & Hugging Face FinBERT**:
-   - Ajuste dinámico de pesos de estrategias (Alpha Hawkes, Momentum Trend, Hugging Face Sentiment, Mean Reversion).
-   - Muestreo de Thompson y gradiente estocástico ejecutable interactivamente en vivo.
-   - Puntuación de sentimiento de noticias y titulares financieros.
-
-4. **Panel Unificado Multi-Broker**:
-   - Consolidación de Binance Trading Spot + Binance Earn & Staking + Interactive Brokers (IBKR TWS API).
-   - Resumen de posiciones abiertas (#NVDA, #MSFT, #AAPL, SOL/USDT, BTC/USDT, ETH/USDT).
-
-5. **Tesis Fehu (Pitch Deck Institucional)**:
-   - Presentación interactiva de los 4 pilares: Seguridad Fiduciaria (Lo que Hacemos vs Lo que NUNCA Hacemos), Ventaja Estadística, Honorarios 100% a Éxito (0% Gestión) e Infografía Oficial Fehu (ᚠ).
-
----
-
-## Ejecución Local
+Con Node.js y npm instalados, desde la carpeta del proyecto:
 
 ```bash
-# Instalar dependencias
 npm install
-
-# Iniciar servidor de desarrollo en puerto 3000
 npm run dev
-
-# Compilar para producción
-npm run build
 ```
+
+Abre http://localhost:3000. Para compilar, ejecuta `npm run build`. La interfaz usa React, TypeScript, Vite y Tailwind CSS.
+
+## Por dónde entrar al código
+
+- [`src/App.tsx`](src/App.tsx): organiza las vistas y el estado de la interfaz.
+- [`src/services/quantEngine.ts`](src/services/quantEngine.ts): estados y señales iniciales de ejemplo usados por la interfaz.
+- [`package.json`](package.json): dependencias y comandos disponibles.
+
+## English overview
+
+A React and TypeScript portfolio prototype for exploring quantitative dashboards, drawdown and scenario assumptions with example data. It does not advertise investment services or verify live execution or investment performance. Start with the equity and drawdown views, then change the assumptions in the return simulator.
